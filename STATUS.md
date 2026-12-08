@@ -1,6 +1,6 @@
 # 项目状态（FluxDown 云盘下载拦截扩展）
 
-最后更新：2026-11-22 · 对应版本 **0.1.51** · 仓库 https://github.com/Jun081010/flux-cloud-extend
+最后更新：2026-12-08 · 对应版本 **0.1.52** · 仓库 https://github.com/Jun081010/flux-cloud-extend
 
 这份文件是交接用的「现在到哪了」：已完成的能力、已知缺陷、架构关键点、取证方式、待办。
 设计与契约细节见 `PROJECT.md`，使用者文档见 `README.md`。
@@ -9,19 +9,19 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | v0.1.51，分享包 `FluxDown-Cloud-Extension-0.1.51.zip`（60,940,103 B）+ `.zip.sha256` |
-| 分享包 SHA256 | `92d7f72b8090d1ef0d45fa64502121494969d5c3be3839fec15b8a1910cf4e57` |
-| 扩展版本 | `app/package.json` = manifest = 0.1.51（Edge / Chrome 两套 MV3） |
+| 发布版本 | 最新 Release 标签仍为 v0.1.51，按「小修改最新 Release」约定追加 0.1.52 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.52.zip`（60,940,822 B）+ `.zip.sha256` |
+| 分享包 SHA256 | `10a595992d8209ba282c932f35b5872732e90c9ec1b0aa093ee8dc35400df5ec` |
+| 扩展版本 | `app/package.json` = manifest = 0.1.52（Edge / Chrome 两套 MV3） |
 | 自动验证 | GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
-| 本地验证 | `bun run test:all` 共 846 项 Bun 测试通过、1 项跳过，另有 37 项 Node 测试通过。 |
-| 构建 | `typecheck`、`test:cloud`、`test:baidu`、`build`、`build:edge` 以及 Windows PowerShell 5.1 打包验证通过。 |
+| 本地验证 | `bun run test` 848 项通过、1 项跳过；`bun run test:node` 37 项通过；`bun run typecheck` 通过。 |
+| 构建 | `build`（Chrome）、`build:edge`、Windows PowerShell 5.1 打包验证通过；GitHub CI 与 CodeQL 对提交 `6815a7f` 均成功。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
 本地目录（本机）：
 
 | 用途 | 路径 |
 | --- | --- |
-| Codex 工作区 / 分享包归档 | `D:\fluxdown-cloud-extenstion`（0.1.41–0.1.51 分享包与状态文档） |
+| Codex 工作区 / 分享包归档 | `D:\fluxdown-cloud-extenstion`（0.1.41–0.1.52 分享包与状态文档） |
 | 源码 | `D:\fluxdown-cloud-extenstion\source`（非 git 仓库；`E:\codex\fluxdown-cloud-extension` 为迁移前旧副本，仅作备份） |
 | 临时克隆 | `E:\codex\tmp\flux-cloud-extend-push-*\repo`（`main` 镜像，仅用于提交/推送） |
 
@@ -40,6 +40,7 @@
 | 0.1.49 | 11-21 | 资源面板推送顺序与重连修复、缩略图回归测试、分享包版本与完整性校验 |
 | 0.1.50 | 11-22 | Edge / Chrome 注册保留已有扩展 ID，修正百度分享文件转存时的 ID 类型 |
 | 0.1.51 | 11-22 | 百度悬浮窗和下载助手共用分享直链解析，新增 PDF 下载入口回归测试 |
+| 0.1.52 | 12-08 | 阻止把 X/Twitter DASH 单分片 `.m4s` 当成完整视频下载；补扫并轮询 `.m3u8/.mpd` 播放清单 |
 
 ## 三、已完成能力
 
@@ -59,6 +60,7 @@
 **资源嗅探**
 
 - B 站 DASH 候选（视频轨 + `30280` 音频轨）已真实验证；X / Twitter 三条 twimg 规则通过单测。
+- X / Twitter 的 DASH 单分片（无初始化段、无清单）不再生成下载候选；页面用 XHR 拉取的 `.m3u8/.mpd` 会被补扫并每 3 秒轮询。
 - 多档位默认选最高清（分辨率 → 码率 → 帧率 → 大小）；图片单页上限 1000，DOM 小图 320px 阈值过滤。
 - 带独立音频轨的候选会自动把音频一起提交，避免无声视频。
 
@@ -114,7 +116,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 | 2 | 首次安装后「未连接」，白名单里是旧 ID | 0.1.47 有日志 + 回读校验，可定位；根因多为脚本没解析到当前 ID | 重跑 `一键安装.cmd`，看 `logs\install-*.log` 的 `SUMMARY` |
 | 3 | FluxDown 找不到 FFmpeg（内置已复制） | 桌面端进程 PATH 未刷新 | 托盘退出后重启，或「设置 → 组件」填 `...\ffmpeg\bin\ffmpeg.exe` |
 | 4 | B 站音视频合并/音频缺失 | 0.1.45 修音频轨，0.1.46 起内置 FFmpeg；未做真实页面端到端回归 | 用资源面板点视频条目的「下载」（同时提交两轨） |
-| 5 | X 视频下载失败 / 抓到缩略图 | 规则与「取最高清」已修，X 真实站点未验证 | 优先资源面板；仍失败时导出诊断 |
+| 5 | X 视频下载失败 / 抓到缩略图 | 0.1.52 已阻止 `.m4s` 单分片误下载，并补扫 `.m3u8/.mpd`；X 真实页面回归仍待完成 | 资源面板应出现清单候选或「已发现分片，但未找到播放清单」；仍失败时导出诊断 |
 
 ### 6.2 设计边界（不计划绕过）
 
@@ -126,7 +128,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 ### 6.3 未验证项
 
 - 真实网盘登录态下的端到端下载（百度、夸克、123 等）与 FluxDown 任务列表结果。
-- X / Twitter 真实页面嗅探与下载；B 站真实页面的「视频+音频」合并结果。
+- X / Twitter 真实页面嗅探与下载（0.1.52 已装，浏览器尚未重载复测）；B 站真实页面的「视频+音频」合并结果。
 - 不同 Edge 版本下 `Wait-InstalledExtension` 的 ID 发现时序。
 - `app/utils/filename.test.ts` 依赖 FluxDown 引擎仓库的共享用例表，文件缺失时该组跳过（1 skip 即此项）。
 - Dependabot 对 `bun.lock` 的 npm 生态支持（当前只开 GitHub Actions）。
@@ -207,7 +209,7 @@ git -C $clone push origin main
 
 ## 九、待办（按优先级）
 
-1. 真实环境回归：百度 / 夸克 / 123 登录态下载、B 站合并、X 视频，逐项记录结果到本文件。
+1. 真实环境回归：重载 0.1.52 后验证 X 视频资源面板；继续覆盖百度 / 夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
 2. zcode 等「拦不住」的下载：抓 `webRequest` 与 `downloads` 事件，判断是权限、时机还是站点自身下载方式。
 3. 网盘登录体验：评估「记住登录」提示与登录后自动续提链的覆盖范围（不引入凭证存储）。
 4. 安装桥完全免手输：验证不同 Edge 版本下的 ID 发现，必要时改为读取 Preferences 兜底。
@@ -221,6 +223,9 @@ git -C $clone push origin main
 - `app/entrypoints/sidepanel/DiagnosticsPane.tsx`：诊断页。
 - `app/utils/nmh-diagnostics-tips.ts`：NMH 失败归类。
 - `app/utils/connection-diagnostics*.ts`：诊断事件存储与导出。
+- `app/utils/media-candidates.ts`：媒体候选、最高清选择与 DASH 分片完整性判定。
+- `app/background/view-model.ts`：`currentSrc` / 音视频配对候选合成与分片过滤。
+- `app/entrypoints/sensor.content.ts`：页面资源嗅探、Performance 清单补扫与轮询。
 - `app/rules/`、`app/public/cloud/`：规则与 LinkSwift 运行时。
 - `scripts/one-click.ps1`、`scripts/install-native-host.ps1`、`scripts/uninstall.ps1`：安装 / 注册 / 卸载。
 - `scripts/package-release.ps1`：打包与校验。
