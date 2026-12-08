@@ -72,6 +72,56 @@ const manifests = [
   { url: "https://upos-sz-mirror.bilivideo.com/v1/next.mpd", manifest: dash("next") },
 ];
 
+describe("X / Twitter DASH 单分片", () => {
+  const videoUrl =
+    "https://video.twimg.com/amplify_video/2130185628356927489/vid/avc1/0/3000/1280x720/RgFf9wQNAwEA6ADj.m4s";
+  const audioUrl =
+    "https://video.twimg.com/amplify_video/2130185628356927489/vid/avc1/0/3000/1280x720/1EPiyt8QwZR_Lxl5.m4s";
+
+  function frag(id: string, url: string, type: DetectedResource["type"], size: number): DetectedResource {
+    return {
+      id,
+      url,
+      filename: "",
+      type,
+      size,
+      detectedBy: "fetch-intercept",
+      detectedAt: 1,
+      tabId: 1,
+      pageUrl: "https://x.com/someone/status/1",
+      confidence: "high",
+      mimeType: type === "audio" ? "audio/mp4" : "video/mp4",
+    };
+  }
+
+  test("视频分片 + 音频分片不会被配成可下载候选（产物缺 moov，必然无法播放）", () => {
+    const el = element({
+      bindings: [
+        { sbId: 1, mime: "video/mp4", kind: "video", exact: [videoUrl], temporal: [] },
+        { sbId: 2, mime: "audio/mp4", kind: "audio", exact: [audioUrl], temporal: [] },
+      ],
+    });
+    const view = composeTabView(
+      input({
+        pageUrl: "https://x.com/someone/status/1",
+        pageTitle: "嵌入式视频",
+        resources: [frag("x-v", videoUrl, "video", 477_588), frag("x-a", audioUrl, "audio", 49_648)],
+        elements: [el],
+      }),
+    );
+
+    const rows = [...view.playing, ...view.otherElements, ...view.unbound];
+    for (const row of rows) {
+      for (const variant of row.candidate.variants) {
+        expect(variant.videoUrl).not.toBe(videoUrl);
+      }
+    }
+    // 只剩一条不可下载的分片汇总，供面板提示「未找到播放清单」。
+    expect(rows.filter((row) => row.candidate.downloadable)).toHaveLength(0);
+    expect(rows.some((row) => row.candidate.source === "fragments")).toBe(true);
+  });
+});
+
 describe("B 站预加载场景", () => {
   const cur = element({
     bindings: [

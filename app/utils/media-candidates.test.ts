@@ -534,6 +534,29 @@ describe("buildMediaCandidates", () => {
     expect(hls?.title).toBe("x-2123221745079668737");
     expect(candidateFilename(hls!, hls!.variants[0])).toBe("x-2123221745079668737.mp4");
   });
+
+  test("X 的 DASH 单分片（.m4s，无清单）不生成可下载候选", () => {
+    const videoUrl =
+      "https://video.twimg.com/amplify_video/2130185628356927489/vid/avc1/0/3000/1280x720/RgFf9wQNAwEA6ADj.m4s";
+    const audioUrl =
+      "https://video.twimg.com/amplify_video/2130185628356927489/vid/avc1/0/3000/1280x720/1EPiyt8QwZR_Lxl5.m4s";
+    const resources = [
+      resource({ id: "x-video-frag", url: videoUrl, type: "video", size: 477_588, mimeType: "video/mp4" }),
+      resource({ id: "x-audio-frag", url: audioUrl, type: "audio", size: 49_648, mimeType: "audio/mp4" }),
+    ];
+
+    const candidates = buildMediaCandidates(resources, {
+      pageTitle: "嵌入式视频",
+      pageUrl: "https://x.com/someone/status/1",
+      fallbackTitle: "Video",
+    });
+
+    // 分片缺 moov / EXT-X-MAP，单独下载必然无法播放，不能出现在下载列表里。
+    expect(candidates.filter((candidate) => candidate.downloadable)).toHaveLength(0);
+    const fragments = candidates.find((candidate) => candidate.source === "fragments");
+    expect(fragments?.downloadable).toBe(false);
+    expect(fragments?.fragmentCount).toBe(2);
+  });
 });
 
 describe("同一媒体的多份清单与画质档", () => {

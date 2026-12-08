@@ -48,6 +48,10 @@ import { normalizeSniffMaxResources } from "@/utils/sniff-limit";
 const REPORT_BATCH_MS = 200;
 const MUTATION_FLUSH_DELAY_MS = 200;
 const DOM_RULE_THROTTLE_MS = 1000;
+/** Performance 资源条目的补充扫描周期（清单常在点播放后才出现）。 */
+const PERFORMANCE_POLL_MS = 3000;
+/** 播放清单文件名（HLS / DASH）；不看 initiatorType，fetch/XHR 拉取的也要收。 */
+const MANIFEST_NAME = /\.(?:m3u8|mpd)(?:[?#]|$)/i;
 /** 等钩子握手应答的时间；超时视为协议 0 的旧钩子（不应答但事件照常）。 */
 const HOOKS_HELLO_TIMEOUT_MS = 1000;
 
@@ -209,6 +213,7 @@ export default defineContentScript({
       let inlineDashTimer: number | undefined;
       let domRuleTimer: number | undefined;
       let domRuleLast = 0;
+      let perfTimer: number | undefined;
 
       const observer = new MutationObserver((mutations) => {
         if (capReached()) return;
@@ -349,7 +354,14 @@ export default defineContentScript({
         document.addEventListener("loadedmetadata", onResourceLoad, true);
       }
 
-      /** 补充 Performance API：内容脚本注入前已加载完的图片 / 媒体。 */
+      /**
+       * 补充 Performance API：内容脚本注入前已加载完的图片 / 媒体。
+       *
+       * 另外无条件收播放清单（.m3u8 / .mpd）：MSE 站点（X / Twitter、部分播放器）
+       * 的清单是 fetch/XHR 拉取的，initiatorType 不是 video，钩子若晚注入或运行在
+       * 别的执行环境就会漏掉；而清单一旦缺失，页面只剩下 .m4s 分片，任何下载都会
+       * 得到无法播放的文件。清单本身是无副作用的只读证据，值得多抓一次。
+       */
       function scanPerformanceEntries(): void {
         if (!sniffActive() || typeof performance.getEntriesByType !== "function") return;
         const found: ResourceMessagePayload[] = [];
@@ -359,12 +371,31 @@ export default defineContentScript({
           if (initiator === "img" || initiator === "image") type = "image";
           else if (initiator === "video") type = "video";
           else if (initiator === "audio") type = "audio";
+          else if (MANIFEST_NAME.test(entry.name)) type = "stream";
           if (!type) continue;
           if (type === "image" && !sniffImages()) continue;
           if (!/^https?:/i.test(entry.name)) continue;
           found.push({ url: entry.name, type, detectedBy: "dom-scan" });
         }
         if (found.length > 0) reportResources(found);
+      }
+
+      /**
+       * 清单通常在用户点播放之后才出现，而 `start()` 只扫一次；这里按低频轮询
+       * 补齐后到的清单。`reportResources` 按 URL 去重，重复扫描不产生额外上报。
+       */
+      function startPerformancePolling(): void {
+        if (perfTimer !== undefined) return;
+        perfTimer = window.setInterval(() => {
+          if (!sniffActive()) return;
+          scanPerformanceEntries();
+        }, PERFORMANCE_POLL_MS);
+      }
+
+      function stopPerformancePolling(): void {
+        if (perfTimer === undefined) return;
+        window.clearInterval(perfTimer);
+        perfTimer = undefined;
       }
 
       return {
@@ -374,6 +405,7 @@ export default defineContentScript({
           const initial = scanPageResources(scanCtx);
           if (initial.length > 0) reportResources(initial);
           scanPerformanceEntries();
+          startPerformancePolling();
           scanInlineDash();
           runDomRules();
           listenLoadEvents();
@@ -382,6 +414,7 @@ export default defineContentScript({
         stop(): void {
           observer.disconnect();
           observing = false;
+          stopPerformancePolling();
           cancelFlush();
           pendingAdded.clear();
           pendingAttr.clear();
@@ -401,6 +434,7 @@ export default defineContentScript({
           flushTimer = undefined;
           if (sniffActive()) {
             connect();
+            scanPerformanceEntries();
             scheduleDomRules();
           }
         },

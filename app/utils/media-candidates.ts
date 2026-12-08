@@ -125,6 +125,16 @@ function isFragmentUrl(url: string): boolean {
   return ext === "m4s" || ext === "ts";
 }
 
+/**
+ * 仅有 URL 时判断它是否为流媒体分片。
+ *
+ * `.m4s` / `.ts` 是 DASH / HLS 的分片，单独一条没有 `moov` 初始化段，任何播放器
+ * 都打不开；没有响应头证据（下载文件名 / 体积）时一律按「不完整」处理。
+ */
+export function isFragmentMediaUrl(url: string): boolean {
+  return isFragmentUrl(url);
+}
+
 /** URL / MIME 是否为播放清单（HLS / DASH）；分片不算。 */
 export function isManifestUrl(url: string, mimeType?: string): boolean {
   if (isStreamingUrl(url) && !isFragmentUrl(url)) return true;
@@ -146,6 +156,16 @@ function isCompleteFragmentResource(resource: DetectedResource): boolean {
     filename !== extractFilenameFromUrl(resource.url) &&
     filename !== extractFilenameFromUrl(resource.finalUrl ?? "");
   return Boolean(resource.isAttachment || explicitName) || resource.size >= 16 * 1024 * 1024;
+}
+
+/**
+ * 分片且不构成完整文件。
+ *
+ * 供 view-model 等下游聚合使用：这类资源不能单独下载，也不能与另一条分片配成
+ * 「音视频对」——两条分片拼起来依旧缺初始化段，产物必然无法播放。
+ */
+export function isIncompleteFragmentResource(resource: DetectedResource): boolean {
+  return isFragmentUrl(resource.url) && !isCompleteFragmentResource(resource);
 }
 
 function isCompleteVideoResource(resource: DetectedResource): boolean {

@@ -11,6 +11,8 @@ import { browserOnlyReason } from "@/utils/download-source";
 import type { ServiceWorkerScopes } from "@/utils/download-source";
 import {
   buildMediaCandidates,
+  isFragmentMediaUrl,
+  isIncompleteFragmentResource,
   isMediaCandidateVisible,
 } from "@/utils/media-candidates";
 import type { DashManifestEntry, MediaCandidate, MediaCandidateVariant } from "@/utils/media-candidates";
@@ -172,6 +174,9 @@ function synthesizeCurrentSrc(
   pageUrl: string,
 ): MediaCandidate | null {
   if (!element.currentSrc) return null;
+  // 分片直链（MSE 站点把 `<video src>` 直接设成 .m4s）没有初始化段，下载到的
+  // 文件无法播放；这种情况交给 `fragments:unresolved` 提示，不合成候选。
+  if (isFragmentMediaUrl(element.currentSrc)) return null;
   const k = key(element.currentSrc);
   const covered = existing.some((c) =>
     c.variants.some((v) => key(v.videoUrl) === k || (v.audioUrl && key(v.audioUrl) === k)),
@@ -221,7 +226,12 @@ function synthesizePair(
   const represented = new Set(
     existing.filter((c) => c.source === "dash" || c.source === "hls").flatMap((c) => c.rawResourceIds),
   );
-  const used = resources.filter((r) => kindOf.has(key(r.url)) && !represented.has(r.id));
+  // 分片不是独立轨道：视频分片 + 音频分片配对后依旧缺 `moov` / `EXT-X-MAP`，
+  // 合并必然失败（X / Twitter 的 DASH 分片就是这样产出两个无法播放的文件）。
+  // 只有完整文件才能配成「音视频对」。
+  const used = resources.filter(
+    (r) => kindOf.has(key(r.url)) && !represented.has(r.id) && !isIncompleteFragmentResource(r),
+  );
   const groups = groupTrackPairs(used, (r) => kindOf.get(key(r.url)) ?? null).filter((g) => g.audioUrl);
   if (groups.length === 0) return null;
 
