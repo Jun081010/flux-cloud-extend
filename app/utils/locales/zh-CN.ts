@@ -398,6 +398,7 @@ const zhCN = {
   "float.protectedHint": "该内容受 DRM 加密保护，下载只能得到无法播放的密文",
   "float.browserOnly": "仅限网页内",
   "float.browserOnlyHint": "该视频由网页在浏览器内生成（Service Worker 流式提供），服务器上没有可直接下载的地址，请使用网站自带的下载功能",
+  "float.fragmentOnlyHint": "这个地址只是视频分片（缺少初始化段），单独下载无法播放。请刷新页面并让播放器开始播放，等扩展抓到 m3u8 播放清单后再点下载",
   "float.videoNeedPlayHint": "该视频流地址还没加载，请先点播放几秒，再把小球拖到视频上",
   "float.shareOpened": "已识别网盘链接，提取码 {code} 已复制；正在打开页面并自动转直链下载",
   "float.shareOpenedNoCode": "已识别网盘链接；正在打开页面并自动转直链下载",

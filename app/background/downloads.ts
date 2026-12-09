@@ -10,7 +10,12 @@ import { xMediaFilename } from "@/utils/x-media";
 import { t } from "@/utils/i18n";
 import { findAudioPair } from "@/utils/audio-pairing";
 import type { AudioPairMatch } from "@/utils/audio-pairing";
-import { candidateFilename, defaultCandidateVariant } from "@/utils/media-candidates";
+import {
+  candidateFilename,
+  defaultCandidateVariant,
+  isFragmentMediaUrl,
+  isIncompleteFragmentResource,
+} from "@/utils/media-candidates";
 import type { MediaCandidate, MediaCandidateVariant } from "@/utils/media-candidates";
 import type { BatchDownloadItem } from "@/utils/native-messaging";
 import { isAndroidPlatform } from "@/utils/platform";
@@ -242,6 +247,8 @@ export async function downloadCandidate(
   const row = allRows(view).find((r) => r.candidate.id === candidateId);
   if (!row) return { success: false, message: "candidate_not_found" };
   const candidate = row.candidate;
+  // 分片汇总行（fragments / ignored）不是可下载候选：单条 m4s 没有初始化段。
+  if (!candidate.downloadable) return { success: false, message: t("float.fragmentOnlyHint") };
   // DRM 内容下载得到的是无法播放的密文，不发给下载器。
   if (candidate.protected) return { success: false, message: t("float.protectedHint") };
   // SW 合成的地址引擎重放只会拿到网页。
@@ -250,7 +257,85 @@ export async function downloadCandidate(
     ? candidate.variants.find((v) => v.id === variantId)
     : defaultCandidateVariant(candidate);
   if (!variant) return { success: false, message: "variant_not_found" };
+  // 旧面板 / 旧快照可能仍持有 .m4s 分片地址。分片缺少初始化段，单独下载或
+  // 与音频分片合并都必然无法播放；若能找到同一标签页已捕获的 HLS / DASH
+  // 清单，就自动改投清单，否则明确拒绝，避免产出坏文件。
+  const stored = getResources(tabId);
+  const resource =
+    stored.find((r) => r.id === variant.resourceId) ??
+    findStoredResource(stored, variant.videoUrl);
+  if (isFragmentMediaUrl(variant.videoUrl) && (!resource || isIncompleteFragmentResource(resource))) {
+    const fallback = findManifestFallback(view, tabId, variant.videoUrl);
+    if (fallback) {
+      return sendCandidateVariant(tabId, view, fallback.candidate, fallback.variant, channel);
+    }
+    return { success: false, message: t("float.fragmentOnlyHint") };
+  }
   return sendCandidateVariant(tabId, view, candidate, variant, channel);
+}
+
+function urlKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url.split(/[?#]/, 1)[0] || url;
+  }
+}
+
+/**
+ * 分片与播放清单是否属于同一个媒体。
+ *
+ * X / Twitter 把主清单放在 `/amplify_video/<id>/pl/…m3u8`，分片放在
+ * `/amplify_video/<id>/vid|aud/…m4s`；同源且共享前两段路径即可认定为同一媒体。
+ * 只用于「用户已经点到分片」时的补救，不会把普通直链误配成清单。
+ */
+function sameManifestFamily(manifestUrl: string, fragmentUrl: string): boolean {
+  try {
+    const manifest = new URL(manifestUrl);
+    const fragment = new URL(fragmentUrl);
+    if (manifest.origin !== fragment.origin) return false;
+    const a = manifest.pathname.split("/").filter(Boolean);
+    const b = fragment.pathname.split("/").filter(Boolean);
+    if (a.length < 3 || b.length < 3) return false;
+    if (!a.includes("pl") && !b.includes("pl")) return false;
+    return a[0] === b[0] && a[1] === b[1];
+  } catch {
+    return false;
+  }
+}
+
+/** 为一条分片找到同一标签页里已捕获、可下载的 HLS / DASH 清单候选。 */
+function findManifestFallback(
+  view: TabView,
+  tabId: number,
+  fragmentUrl: string,
+): { candidate: MediaCandidate; variant: MediaCandidateVariant } | null {
+  const rows = allRows(view).filter(
+    (row) =>
+      row.candidate.downloadable &&
+      !row.candidate.protected &&
+      !row.candidate.browserOnly &&
+      (row.candidate.source === "hls" || row.candidate.source === "dash"),
+  );
+  if (rows.length === 0) return null;
+
+  const key = urlKey(fragmentUrl);
+  const stored = getResources(tabId);
+  const resource = stored.find((r) => urlKey(r.url) === key || urlKey(r.finalUrl ?? "") === key);
+  if (resource) {
+    const byId = rows.find((row) => row.candidate.rawResourceIds.includes(resource.id));
+    const variant = byId ? defaultCandidateVariant(byId.candidate) : undefined;
+    if (byId && variant) return { candidate: byId.candidate, variant };
+  }
+
+  for (const row of rows) {
+    const variant = defaultCandidateVariant(row.candidate);
+    if (variant && sameManifestFamily(variant.videoUrl, fragmentUrl)) {
+      return { candidate: row.candidate, variant };
+    }
+  }
+  return null;
 }
 
 /**
@@ -448,6 +533,14 @@ export async function downloadResources(
 
   if (resources.length === 1) {
     const r = resources[0];
+    if (isIncompleteFragmentResource(r)) {
+      const view = await buildTabView(tabId, { withHandoff: false });
+      const fallback = findManifestFallback(view, tabId, r.url);
+      if (fallback) {
+        return sendCandidateVariant(tabId, view, fallback.candidate, fallback.variant, channel);
+      }
+      return { success: false, message: t("float.fragmentOnlyHint") };
+    }
     const result = await sendToFluxDown({
       url: upgradeXImageUrl(r.url),
       referrer: r.pageUrl || pageUrl,
@@ -509,10 +602,22 @@ export async function downloadUrls(
     }
   }
   const rows = view ? allRows(view) : [];
+  const tabResources = viewTabId !== null ? getResources(viewTabId) : [];
   const paired = new Map<string, AudioPairMatch<CandidateRow>>();
+  const manifestFallbacks = new Map<
+    string,
+    { candidate: MediaCandidate; variant: MediaCandidateVariant }
+  >();
   const plain: string[] = [];
   for (const original of unique) {
     const upgraded = upgradeXImageUrl(original);
+    const resource = findStoredResource(tabResources, original);
+    if (isFragmentMediaUrl(original) && (!resource || isIncompleteFragmentResource(resource))) {
+      const fallback = view && viewTabId !== null ? findManifestFallback(view, viewTabId, original) : null;
+      if (!fallback) return { success: false, message: t("float.fragmentOnlyHint") };
+      manifestFallbacks.set(`${fallback.candidate.id}\u0000${fallback.variant.id}`, fallback);
+      continue;
+    }
     const hit = view
       ? findAudioPair(rows, original) ?? (upgraded !== original ? findAudioPair(rows, upgraded) : null)
       : null;
@@ -522,6 +627,10 @@ export async function downloadUrls(
 
   let last: SendResult = { success: true };
   if (view && viewTabId !== null) {
+    for (const hit of manifestFallbacks.values()) {
+      last = await sendCandidateVariant(viewTabId, view, hit.candidate, hit.variant, channel);
+      if (!last.success) return last;
+    }
     for (const hit of paired.values()) {
       last = await sendCandidateVariant(viewTabId, view, hit.row.candidate, hit.variant, channel);
       if (!last.success) return last;

@@ -411,6 +411,7 @@ const en: Record<MessageKey, string> = {
   "float.protectedHint": "This content is DRM-protected; downloading would only produce encrypted data that cannot be played",
   "float.browserOnly": "In-page only",
   "float.browserOnlyHint": "This video is generated inside the browser by the page (service-worker stream); the server has no directly downloadable address, so use the site's own download option",
+  "float.fragmentOnlyHint": "This address is only a media fragment without its initialization segment, so it cannot play on its own. Refresh the page and start playback so the extension can capture the m3u8 playlist, then download again",
   "float.videoNeedPlayHint": "The stream address is not loaded yet — play the video for a few seconds, then drop the ball on it again",
   "float.shareOpened": "Cloud-share link detected; passcode {code} copied. Opening the page and resolving the direct link automatically",
   "float.shareOpenedNoCode": "Cloud-share link detected. Opening the page and resolving the direct link automatically",

@@ -23,7 +23,9 @@ const stubExports = [
   "export const sleep = async () => {};",
   "export const extractCleanFilename = () => '';",
   "export const candidateFilename = () => 'video.mp4';",
-  "export const defaultCandidateVariant = () => undefined;",
+  "export const defaultCandidateVariant = (c) => c?.variants?.[0];",
+  "export const isFragmentMediaUrl = (u) => /\\.(?:m4s|ts)(?:[?#]|$)/i.test(String(u));",
+  "export const isIncompleteFragmentResource = (r) => isFragmentMediaUrl(r?.url) && !(r?.isAttachment || (r?.size || 0) >= 16 * 1024 * 1024);",
   "export const sendBatchDownloadRequest = async () => ({ success: true });",
   "export const warmupNativeHost = async () => {};",
   "export const getCachedSettings = async () => ({});",
@@ -37,8 +39,8 @@ const stubExports = [
   "export const withRuleHeaders = (_u, _r, h) => h;",
   "export const incrementStat = async () => {};",
   "export const maybeArmTaskPollForChannel = () => {};",
-  "export const findStoredResource = () => undefined;",
-  "export const getResources = () => [];",
+  "export const findStoredResource = (resources, url) => { const clean = String(url).split('#', 1)[0]; return resources?.find((r) => r?.url === url || r?.finalUrl === url || r?.url === clean || r?.finalUrl === clean); };",
+  "export const getResources = () => globalThis.__pairTestResources;",
   "export const getTabPageUrl = () => globalThis.__pairTestPageUrl;",
   "export const mergeStoredHeaders = () => ({});",
   "export const sameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };",
@@ -81,8 +83,9 @@ const globals = globalThis as Record<string, unknown>;
 globals.__pairTestSends = sends;
 globals.__pairTestPageUrl = "https://www.bilibili.com/video/BV1test";
 globals.__pairTestView = undefined;
+globals.__pairTestResources = [];
 
-const { downloadUrls } = await import(downloadsUrl);
+const { downloadUrls, downloadCandidate } = await import(downloadsUrl);
 
 const VIDEO = "https://cdn.example.com/video-1080.m4s";
 const AUDIO = "https://cdn.example.com/audio-30280.m4s";
@@ -108,6 +111,10 @@ function makeView(audioUrl: string | undefined, flags: Partial<{ downloadable: b
 
 beforeEach(() => {
   sends.length = 0;
+  globals.__pairTestResources = [
+    { id: "r1", url: VIDEO, type: "video", size: 20 * 1024 * 1024 },
+    { id: "r2", url: AUDIO, type: "audio", size: 4 * 1024 * 1024 },
+  ];
 });
 
 describe("downloadUrls 音视频配对", () => {
@@ -147,8 +154,84 @@ describe("downloadUrls 音视频配对", () => {
 
   test("没有标签页上下文时不构建视图，退回普通下载", async () => {
     globals.__pairTestView = makeView(AUDIO);
-    await downloadUrls([VIDEO], "https://www.bilibili.com/video/BV1test", undefined, undefined);
+    await downloadUrls(["https://example.com/file.zip"], "https://www.bilibili.com/video/BV1test", undefined, undefined);
     assert.equal(sends.length, 1);
+    assert.equal(sends[0].url, "https://example.com/file.zip");
+    assert.equal(sends[0].audioUrl, undefined);
+  });
+});
+
+describe("downloadUrls 流媒体分片防护", () => {
+  const X_FRAGMENT =
+    "https://video.twimg.com/amplify_video/2130185628356927489/vid/avc1/0/3000/1280x720/RgFf9wQNAwEA6ADj.m4s";
+  const X_MANIFEST =
+    "https://video.twimg.com/amplify_video/2130185628356927489/pl/N5553uAV_bGxvkcm.m3u8?tag=29&variant_version=1";
+
+  function makeHlsView(rawResourceIds: string[]) {
+    const variant = { id: "hls-auto", videoUrl: X_MANIFEST, mimeType: "application/vnd.apple.mpegurl" };
+    const candidate = {
+      id: "hls:cand",
+      source: "hls",
+      downloadable: true,
+      protected: false,
+      browserOnly: false,
+      rawResourceIds,
+      variants: [variant],
+    };
+    return {
+      pageUrl: "https://x.com/VaneAILab/status/2130174214439317519",
+      site: { host: "x.com" },
+      playing: [{ id: "hls:cand", candidate, playingVariantId: "hls-auto" }],
+      otherElements: [],
+      unbound: [],
+    };
+  }
+
+  test("X 的缺失初始化段分片不直接下发，自动改投已捕获的 m3u8", async () => {
+    globals.__pairTestView = makeHlsView(["r1"]);
+    globals.__pairTestResources = [{ id: "r1", url: X_FRAGMENT, type: "video", size: 477588 }];
+    const result = await downloadUrls([X_FRAGMENT], "https://x.com/", 7, undefined);
+    assert.equal(result.success, true);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].url, X_MANIFEST);
+    assert.equal(sends[0].audioUrl, undefined);
+  });
+
+  test("没有清单可改投时明确失败，不产生坏文件", async () => {
+    globals.__pairTestView = { ...makeHlsView([]), playing: [] };
+    globals.__pairTestResources = [{ id: "r1", url: X_FRAGMENT, type: "video", size: 477588 }];
+    const result = await downloadUrls([X_FRAGMENT], "https://x.com/", 7, undefined);
+    assert.equal(result.success, false);
+    assert.equal(sends.length, 0);
+  });
+
+  test("downloadCandidate 命中旧分片候选时也改投 m3u8", async () => {
+    const hls = makeHlsView(["r1"]);
+    const oldVariant = { id: "old-v", videoUrl: X_FRAGMENT, resourceId: "r1", mimeType: "video/mp4" };
+    const oldCandidate = {
+      id: "dash:old",
+      source: "dash",
+      downloadable: true,
+      protected: false,
+      browserOnly: false,
+      rawResourceIds: ["r1", "r2"],
+      variants: [oldVariant],
+    };
+    globals.__pairTestView = {
+      ...hls,
+      playing: [
+        ...hls.playing,
+        { id: "dash:old", candidate: oldCandidate, playingVariantId: "old-v", elementKey: "player" },
+      ],
+    };
+    globals.__pairTestResources = [
+      { id: "r1", url: X_FRAGMENT, type: "video", size: 477588 },
+      { id: "r2", url: "https://video.twimg.com/aud/mp4a/0/3000/128000/a.m4s", type: "audio", size: 49700 },
+    ];
+    const result = await downloadCandidate(7, "dash:old", undefined, undefined);
+    assert.equal(result.success, true);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].url, X_MANIFEST);
     assert.equal(sends[0].audioUrl, undefined);
   });
 });

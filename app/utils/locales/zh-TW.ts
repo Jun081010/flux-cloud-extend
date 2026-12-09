@@ -400,6 +400,7 @@ const zhTW = {
   "float.protectedHint": "此內容受 DRM 加密保護，下載只能取得無法播放的密文",
   "float.browserOnly": "僅限網頁內",
   "float.browserOnlyHint": "此影片由網頁在瀏覽器內產生（Service Worker 串流提供），伺服器上沒有可直接下載的位址，請使用網站內建的下載功能",
+  "float.fragmentOnlyHint": "這個位址只是影片分片（缺少初始化段），單獨下載無法播放。請重新整理頁面並讓播放器開始播放，等擴充功能抓到 m3u8 播放清單後再點下載",
   "float.videoNeedPlayHint": "此影片串流位址尚未載入，請先點擊播放幾秒，再把小球拖到影片上",
   "float.shareOpened": "已識別網盤連結，提取碼 {code} 已複製；正在開啟頁面並自動轉直鏈下載",
   "float.shareOpenedNoCode": "已識別網盤連結；正在開啟頁面並自動轉直鏈下載",

@@ -211,6 +211,7 @@ export default defineContentScript({
       let idle = false;
       let inlineDashSignature = "";
       let inlineDashTimer: number | undefined;
+      let scannedHlsScripts = new WeakSet<HTMLScriptElement>();
       let domRuleTimer: number | undefined;
       let domRuleLast = 0;
       let perfTimer: number | undefined;
@@ -300,7 +301,45 @@ export default defineContentScript({
         inlineDashTimer = window.setTimeout(() => {
           inlineDashTimer = undefined;
           scanInlineDash();
+          scanInlineHls();
         }, 0);
+      }
+
+      /**
+       * 补扫页面内嵌 JSON 里的 m3u8 地址。
+       *
+       * X / Twitter 等站点把 `video_info.variants[].url` 写进内联脚本；播放器用
+       * fetch/XHR 拉清单时，钩子若晚注入就会漏掉，页面上只剩 .m4s 分片。这里
+       * 只提取清单 URL、不读正文，作为只读证据补报。
+       */
+      function scanInlineHls(): void {
+        if (!sniffActive()) return;
+        const urls = new Set<string>();
+        for (const script of document.scripts) {
+          if (scannedHlsScripts.has(script)) continue;
+          scannedHlsScripts.add(script);
+          const text = script.textContent || "";
+          if (!text || !text.includes("m3u8")) continue;
+          // JSON 里通常是 `https:\/\/…` 或 `\u002F` 转义。
+          const decoded = text
+            .replace(/\\\//g, "/")
+            .replace(/\\u002[fF]/g, "/");
+          for (const match of decoded.matchAll(/https?:\/\/[^"'\s<>\\]+?\.m3u8(?:\?[^"'\s<>\\]*)?/gi)) {
+            const url = match[0];
+            if (isHttpUrl(url)) urls.add(url);
+            if (urls.size >= 40) break;
+          }
+          if (urls.size >= 40) break;
+        }
+        if (urls.size === 0) return;
+        reportResources(
+          [...urls].map((url) => ({
+            url,
+            type: "stream" as const,
+            mimeType: "application/vnd.apple.mpegurl",
+            detectedBy: "dom-scan" as const,
+          })),
+        );
       }
 
       /** 声明式 dom 规则：命中以 domObserved 交给 background 按 emit 模板渲染。 */
@@ -407,6 +446,7 @@ export default defineContentScript({
           scanPerformanceEntries();
           startPerformancePolling();
           scanInlineDash();
+          scanInlineHls();
           runDomRules();
           listenLoadEvents();
           connect();
@@ -428,6 +468,7 @@ export default defineContentScript({
           reportedCount = 0;
           seenDomHits.clear();
           inlineDashSignature = "";
+          scannedHlsScripts = new WeakSet<HTMLScriptElement>();
           reportedUrls.clear();
           queue = [];
           window.clearTimeout(flushTimer);
@@ -435,6 +476,7 @@ export default defineContentScript({
           if (sniffActive()) {
             connect();
             scanPerformanceEntries();
+            scanInlineHls();
             scheduleDomRules();
           }
         },
