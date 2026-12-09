@@ -14,7 +14,7 @@
 | 扩展版本 | `app/package.json` = manifest = 0.1.53（Edge / Chrome 两套 MV3） |
 | 自动验证 | GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
 | 本地验证 | `bun run test` 848 项通过、1 项跳过；`bun run test:node` 40 项通过；`bun run typecheck` 通过。 |
-| 构建 | `build`（Chrome）、`build:edge`、Windows PowerShell 5.1 打包验证通过；0.1.53 提交推送后需复核 CI 与 CodeQL。 |
+| 构建 | `build`（Chrome）、`build:edge`、Windows PowerShell 5.1 打包验证通过；提交 `2a2bb6a` 的 GitHub CI 与 CodeQL 均成功。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
 本地目录（本机）：
