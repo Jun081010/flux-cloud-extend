@@ -152,6 +152,14 @@ async function testShimRuntime() {
   assert.equal(typeof fakeWindow.GM_setValue, "function");
   assert.equal(typeof fakeWindow.GM_xmlhttpRequest, "function");
   assert.equal(typeof fakeWindow.GM_fluxdownDownload, "function");
+  assert.equal(typeof fakeWindow.__FLUXDOWN_LINKSWIFT_REBIND__, "function", "shim must expose rebind hook");
+  assert.equal(fakeWindow.__FLUXDOWN_LINKSWIFT_ALIVE__, true, "shim must mark itself alive for page bridge");
+  assert.equal(fakeWindow.__FLUXDOWN_LINKSWIFT_BUILD__, "", "boot without buildId must expose an empty build id");
+  assert.equal(
+    fakeWindow.__FLUXDOWN_LINKSWIFT_REBIND__({ channelId: "b".repeat(32), buildId: "0.1.56" }),
+    false,
+    "rebind must refuse a different build id so the page reloads the new LinkSwift code",
+  );
   assert.equal(fakeWindow.GM_getResourceText("SwalLigt"), lightCss);
   assert.equal(fakeWindow.GM_getResourceText("SwalDark"), darkCss);
   assert.ok(lightCss.length > 100 && darkCss.length > 100, "local SweetAlert2 CSS must not be empty");
