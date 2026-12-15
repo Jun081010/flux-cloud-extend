@@ -52,6 +52,10 @@ function testPatchIdempotency() {
   assert.equal(count(patched, `async fluxdown(link, filename, filesize, headers = {}) {`), 1, "missing sendTo.fluxdown");
   assert.equal(count(patched, `GM_fluxdownDownload(payload)`), 1, "missing GM_fluxdownDownload call");
   assert.equal(count(patched, `})($);`), 1, "jQuery invocation was not patched");
+  // 补丁替换文本含 `\\$&` 这类正则转义；若 applyStringPatch 直接做字符串替换，
+  // String.replace 会把 `$&` 展开成整段锚点，把同一段代码插入两份。
+  assert.equal(count(patched, "// 运行主程序"), 1, "autoTrigger insertion must not be duplicated by $ replacement patterns");
+  assert.equal(count(patched, "base.createTip();"), 1, "anchor body must not be duplicated");
   assert.equal(count(patched, `const unsafeWindow = window;`), 1, "unsafeWindow must not assign a page global");
   assert.equal(count(patched, '${"${'), 0, "template placeholders must not be double-escaped");
   assert.equal(patched.includes("content.find(`.${mount}.extra`)"), true, "fluxdown extra mount selector is broken");
@@ -66,6 +70,25 @@ function testPatchIdempotency() {
   assert.equal(count(patched, "return expected > 0 ? Number(file.size) === expected : true;"), 1, "same-name match must include file size");
   assert.equal(count(patched, "Number(transfer?.errno) !== 0 && Number(transfer?.errno) !== 4"), 1, "errno 4 must not abort polling");
   assert.equal(patched.includes("保存分享文件到 /FluxDown 失败："), true, "transfer failure must explain the target folder and reason");
+  // fs_id 是 19-20 位整数，超过 Number.MAX_SAFE_INTEGER；转存请求体必须原样拼接字符串，
+  // 否则末位被抹成 0，百度会返回 errno 2（不是分享内文件）。
+  assert.equal(
+    count(patched, "const fsidlist = '[' + pending.map(item => String(item.fs_id)).join(',') + ']';"),
+    1,
+    "transfer must build fsidlist from raw fs_id strings",
+  );
+  assert.equal(patched.includes("JSON.stringify(pending.map(item => item.fs_id))"), false, "fsidlist must not be built via JSON.stringify of numbers");
+  assert.equal(
+    count(patched, "text.replace(/(\"fs_id\"\\s*:\\s*)(\\d+)/g, '$1\"$2\"')"),
+    1,
+    "share/list responses must be parsed with fs_id quoted to keep precision",
+  );
+  assert.equal(
+    count(patched, "async fluxdownShareList(dir) {"),
+    1,
+    "share list must be read from the official /share/list endpoint",
+  );
+  assert.equal(count(patched, "url.searchParams.set('root', '1');"), 1, "top level share dir must use root=1");
   assert.equal(count(patched, 'if (base.isType(res.list) === "array") temp.glinks.push({ "id": item.fs_id'), 1, "large-file fallback must not cache res.list string in temp.glinks");
   assert.equal(patched.includes('else item.dlink = `获取下载地址失败：此文件超过直链获取限制'), true, "large-file fallback must keep an explicit Chinese reason");
   assert.equal(patched.includes("保存到网盘</b>后于网盘中下载"), false, "large-file fallback must no longer only show the 'save to netdisk' hint");

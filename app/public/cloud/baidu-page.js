@@ -118,13 +118,62 @@
 
   function list() {
     try {
-      const items = visibleFiles().map(({ id, name, size, isDir }) => ({ id, name, size, isDir }));
-      if (!items.length) return Promise.resolve(fail("未读取到分享文件，请确认提取码已通过或刷新页面后重试"));
-      const path = breadcrumbPath();
-      return Promise.resolve({ ok: true, items, path, canUp: path.length > 2 });
+      return listFromApi();
     } catch (error) {
       return Promise.resolve(fail("读取分享文件失败：" + String(error?.message || error)));
     }
+  }
+
+  /**
+   * 分享页的 Vue 组件树里混着大量页面自身的静态资源（analytics.pdf 44 B 之类），
+   * 直接抓组件会把这些当成分享文件，转存时百度必然返回 errno 2（不是分享内文件）。
+   * 优先用 LinkSwift 暴露的官方 /share/list 结果，拿不到再退回 DOM 解析。
+   */
+  async function listFromApi() {
+    const bridge = window.__FLUXDOWN_BAIDU_LIST__;
+    if (typeof bridge === "function") {
+      try {
+        const rows = await bridge(currentDir());
+        const items = [];
+        const seen = new Set();
+        for (const row of Array.isArray(rows) ? rows : []) {
+          if (!row || typeof row !== "object") continue;
+          const id = row.fs_id ?? row.fsid ?? row.id;
+          const name = asText(row.server_filename) || asText(row.filename);
+          const key = typeof id === "number" ? String(id) : asText(id);
+          if (!name || !/^\d{1,20}$/.test(key) || seen.has(key)) continue;
+          seen.add(key);
+          items.push({
+            id: key,
+            name,
+            size: asNumber(row.size),
+            isDir: asNumber(row.isdir) === 1,
+          });
+        }
+        if (items.length) {
+          const path = breadcrumbPath();
+          return { ok: true, items, path, canUp: path.length > 2 };
+        }
+      } catch (error) {
+        return fail("读取分享目录失败：" + String(error?.message || error));
+      }
+    }
+    const items = visibleFiles().map(({ id, name, size, isDir }) => ({ id, name, size, isDir }));
+    if (!items.length) return fail("未读取到分享文件，请确认提取码已通过或刷新页面后重试");
+    const path = breadcrumbPath();
+    return { ok: true, items, path, canUp: path.length > 2 };
+  }
+
+  /** 分享页当前目录：新版写在 ?path=，老版写在 #list/path=。 */
+  function currentDir() {
+    try {
+      const fromQuery = new URL(location.href).searchParams.get("path");
+      if (fromQuery) return fromQuery;
+      const hash = location.hash || "";
+      const match = /[?&]path=([^&]+)/.exec(hash);
+      if (match) return decodeURIComponent(match[1]);
+    } catch { /* 忽略非法地址 */ }
+    return "";
   }
 
   function clickByText(name, scope) {

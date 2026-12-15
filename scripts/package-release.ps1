@@ -221,9 +221,16 @@ try {
     $tempZip = Join-Path $DesktopDir ("{0}-{1}.zip" -f $packageName, [guid]::NewGuid().ToString('N'))
     $tempSha = "$tempZip.sha256"
     try {
-        $stagedPaths = @(Get-ChildItem -LiteralPath $stagingRoot | ForEach-Object FullName)
-        Compress-Archive -LiteralPath $stagedPaths -DestinationPath $tempZip -CompressionLevel Optimal
         Add-Type -AssemblyName System.IO.Compression.FileSystem
+        # Compress-Archive (Windows PowerShell 5.1) intermittently fails on the
+        # bundled FFmpeg binaries with "used by another process" even though the
+        # files are readable. ZipFile.CreateFromDirectory streams them directly
+        # and is not affected by that helper's locking behaviour.
+        [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $stagingRoot,
+            $tempZip,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false)
         $archive = [System.IO.Compression.ZipFile]::OpenRead($tempZip)
         try {
             $entryNames = @($archive.Entries | Where-Object Length -gt 0 | ForEach-Object { $_.FullName.Replace('\', '/') })

@@ -59,6 +59,18 @@ function createHarness({ resolverError, signError, unavailable = false, linkErro
       getValue: () => "fixture-token",
       get: async request => {
         const url = new URL(request);
+        if (url.pathname === "/share/list") {
+          assert.equal(url.searchParams.get("root"), "1", "top level listing must use root=1");
+          assert.equal(url.searchParams.get("shareid"), "1");
+          assert.equal(url.searchParams.get("uk"), "2");
+          return JSON.stringify({
+            errno: 0,
+            list: [
+              { fs_id: 225769319988647, server_filename: "sample.pdf", size: 235492201, isdir: 0, path: "/sample.pdf" },
+              { fs_id: 123, server_filename: "another.pdf", size: 1234, isdir: 0, path: "/another.pdf" },
+            ],
+          });
+        }
         if (signError) throw new Error(signError);
         assert.equal(url.searchParams.get("surl"), "1fixture");
         assert.equal(url.searchParams.get("bdstoken"), "fixture");
@@ -184,7 +196,8 @@ async function testSelectedPdfUsesSharedResolver() {
   assert.equal(url.pathname, "/fixture-pdf");
   assert.equal(url.searchParams.get("access_token"), "fixture-token");
   assert.equal(result.headers["User-Agent"], "fixture-UA");
-  assert.deepEqual(harness.calls, [{ ids: [225769319988647], sign: "fixture-sign" }]);
+  // fs_id 超过 Number.MAX_SAFE_INTEGER，必须按字符串透传，否则末位会被抹成 0。
+  assert.deepEqual(harness.calls, [{ ids: ["225769319988647"], sign: "fixture-sign" }]);
 }
 
 async function testUnavailableResolverAndInvalidTargets() {
