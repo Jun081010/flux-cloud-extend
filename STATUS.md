@@ -1,6 +1,6 @@
 # 项目状态（FluxDown 云盘下载拦截扩展）
 
-最后更新：2026-12-09 · 对应版本 **0.1.53** · 仓库 https://github.com/Jun081010/flux-cloud-extend
+最后更新：2026-12-15 · 对应版本 **0.1.55** · 仓库 https://github.com/Jun081010/flux-cloud-extend
 
 这份文件是交接用的「现在到哪了」：已完成的能力、已知缺陷、架构关键点、取证方式、待办。
 设计与契约细节见 `PROJECT.md`，使用者文档见 `README.md`。
@@ -9,11 +9,11 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | 最新 Release 标签仍为 v0.1.51，按「小修改最新 Release」约定追加 0.1.53 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.53.zip`（60,944,896 B）+ `.zip.sha256` |
-| 分享包 SHA256 | `1e1740c30772fa1201e3a0dfa7d6b148911a96d30f8dda3ccec434547e090271` |
-| 扩展版本 | `app/package.json` = manifest = 0.1.53（Edge / Chrome 两套 MV3） |
+| 发布版本 | 最新 Release 标签仍为 v0.1.51，按「小修改最新 Release」约定追加 0.1.55 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.55.zip`（58.1 MB）+ `.zip.sha256` |
+| 分享包 SHA256 | `18e5d55ca48b62de3ada34c673d355f96b51d92dad2e19c65379b2162fe03f81` |
+| 扩展版本 | `app/package.json` = manifest = 0.1.55（Edge / Chrome 两套 MV3） |
 | 自动验证 | GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
-| 本地验证 | `bun run test` 848 项通过、1 项跳过；`bun run test:node` 40 项通过；`bun run typecheck` 通过。 |
+| 本地验证 | `bun run test:all` 853 项中 852 项通过、1 项跳过、0 失败；`bun run test:node` 40 项通过；`bun run typecheck` 通过。 |
 | 构建 | `build`（Chrome）、`build:edge`、Windows PowerShell 5.1 打包验证通过；提交 `2a2bb6a` 的 GitHub CI 与 CodeQL 均成功。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
@@ -42,6 +42,8 @@
 | 0.1.51 | 11-22 | 百度悬浮窗和下载助手共用分享直链解析，新增 PDF 下载入口回归测试 |
 | 0.1.52 | 12-08 | 阻止把 X/Twitter DASH 单分片 `.m4s` 当成完整视频下载；补扫并轮询 `.m3u8/.mpd` 播放清单 |
 | 0.1.53 | 12-09 | 下载入口三重防护：拒绝不可下载候选、分片自动改投同页清单、分片无资源记录也拒绝直下；页面内联 JSON 补扫 m3u8（含 `\/`、`\u002F` 转义） |
+| 0.1.54 | 12-09 | 识别 X 的 DASH 初始化段（`/vid\|aud/<codec>/0/0/…mp4`，仅约 824 B 的 `moov` 头），不再把它当完整视频提交 |
+| 0.1.55 | 12-15 | X 同一视频的主清单与多条完整 MP4 收拢为一个候选，默认档位取最高清完整 MP4；清单保留为兜底 |
 
 ## 三、已完成能力
 
@@ -117,7 +119,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 | 2 | 首次安装后「未连接」，白名单里是旧 ID | 0.1.47 有日志 + 回读校验，可定位；根因多为脚本没解析到当前 ID | 重跑 `一键安装.cmd`，看 `logs\install-*.log` 的 `SUMMARY` |
 | 3 | FluxDown 找不到 FFmpeg（内置已复制） | 桌面端进程 PATH 未刷新 | 托盘退出后重启，或「设置 → 组件」填 `...\ffmpeg\bin\ffmpeg.exe` |
 | 4 | B 站音视频合并/音频缺失 | 0.1.45 修音频轨，0.1.46 起内置 FFmpeg；未做真实页面端到端回归 | 用资源面板点视频条目的「下载」（同时提交两轨） |
-| 5 | X 视频下载失败 / 抓到缩略图 | 0.1.52 阻止 `.m4s` 单分片误下载并补扫 `.m3u8/.mpd`；0.1.53 在 `background/downloads.ts` 三个入口统一拦截，分片 URL 自动改投同标签页已捕获的 HLS / DASH 清单，找不到清单则明确拒绝。清单交给 FluxDown 后可正常抓初始化段并输出可播放 MP4（已用日志与 `ffprobe` 验证）。0.1.53 已装入本机并重载，真实页面点选下载仍待最终确认 | 资源面板应出现「流媒体」清单候选；点下载后看 `logs/fluxdown_*.log` 是否出现 `[hls-download]`，产物用 `ffprobe` 核对音视频轨 |
+| 5 | X 视频下载失败 / 抓到缩略图 | 0.1.52 阻止 `.m4s` 单分片误下载并补扫 `.m3u8/.mpd`；0.1.53 在 `background/downloads.ts` 三个入口统一拦截，分片 URL 自动改投同标签页已捕获的 HLS / DASH 清单；0.1.54 识别 X 的 `/0/0/` 初始化段（约 824 B，只有 `moov` 头），此前实测中它曾被当成完整视频提交；0.1.55 把同一媒体的主清单与多条完整 MP4 收拢成一个候选，默认取最高清完整 MP4 | 资源面板应只出现一条 X 视频候选，档位里是完整 `.mp4` 与清单兜底；点下载后看 `logs/fluxdown_*.log`，产物用 `ffprobe` 核对音视频轨 |
 
 ### 6.2 设计边界（不计划绕过）
 
@@ -129,7 +131,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 ### 6.3 未验证项
 
 - 真实网盘登录态下的端到端下载（百度、夸克、123 等）与 FluxDown 任务列表结果。
-- X / Twitter 真实页面嗅探与下载（0.1.53 已重载，资源面板能看到 HLS 清单；点「下载」后的最终产物尚待人工确认）；B 站真实页面的「视频+音频」合并结果。
+- X / Twitter 真实页面嗅探与下载（0.1.55 已装入本机，尚未在 Edge 里重载并复测面板条目与下载产物）；B 站真实页面的「视频+音频」合并结果。
 - 不同 Edge 版本下 `Wait-InstalledExtension` 的 ID 发现时序。
 - `app/utils/filename.test.ts` 依赖 FluxDown 引擎仓库的共享用例表，文件缺失时该组跳过（1 skip 即此项）。
 - Dependabot 对 `bun.lock` 的 npm 生态支持（当前只开 GitHub Actions）。
@@ -210,7 +212,7 @@ git -C $clone push origin main
 
 ## 九、待办（按优先级）
 
-1. 真实环境回归：重载 0.1.53 后验证 X 视频资源面板与点击下载产物；继续覆盖百度 / 夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
+1. 真实环境回归：重载 0.1.55 后验证 X 视频资源面板只保留一条候选、默认档位是完整 MP4；继续覆盖百度 / 夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
 2. zcode 等「拦不住」的下载：抓 `webRequest` 与 `downloads` 事件，判断是权限、时机还是站点自身下载方式。
 3. 网盘登录体验：评估「记住登录」提示与登录后自动续提链的覆盖范围（不引入凭证存储）。
 4. 安装桥完全免手输：验证不同 Edge 版本下的 ID 发现，必要时改为读取 Preferences 兜底。

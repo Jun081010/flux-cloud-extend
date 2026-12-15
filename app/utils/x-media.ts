@@ -20,6 +20,15 @@ const X_VIDEO_THUMB_PATH =
   /^\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\/([^/]+)\/img\/([^/]+?)(?:\.([a-z0-9]+))?\/?$/i;
 const X_VIDEO_THUMB_ID_PATH = /^\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\/([^/]+)\//i;
 const X_VIDEO_ID_PATH = /\/(?:amplify_video|ext_tw_video|tweet_video)\/([A-Za-z0-9_-]+)(?:\/|\.|$)/;
+/**
+ * DASH 初始化段：`/<媒体目录>/<媒体ID>/(vid|aud)/<codec>/0/0[/<宽x高>]/<名称>.mp4`。
+ *
+ * X 把「码率 0、分段 0」当作初始化段的路径。它看起来是 `.mp4`，但只有
+ * `moov` 头（约 1 KB），单独下载或与分片拼接都不能播放；真正的完整媒体
+ * 走 `/vid/<codec>/<码率>/<宽x高>/…`，码率不会是 0。
+ */
+const X_INIT_SEGMENT_PATH =
+  /^\/(?:amplify_video|ext_tw_video|tweet_video)\/[^/]+\/(?:vid|aud)\/[^/]+\/0\/0(?:\/\d{2,5}x\d{2,5})?\/[^/]+\.mp4$/i;
 
 function normalizeImageExtension(format: string | null, pathExtension: string | undefined): string {
   const raw = (format || pathExtension || "jpg").toLowerCase();
@@ -113,4 +122,57 @@ export function xImageFilename(raw: string): string | null {
 export function xMediaFilename(raw: string): string | null {
   const info = parseXMediaUrl(raw);
   return info ? `x-${info.id}.${info.extension}` : null;
+}
+
+/**
+ * 是否为 X / Twitter 的 DASH 初始化段（不是完整视频）。
+ *
+ * 判定只看 URL 形态，不依赖响应体积：初始化段和完整媒体共用 `.mp4`
+ * 扩展名与 `video/mp4`，只有 `/0/0/` 这一层能区分。
+ */
+export function isXInitSegmentUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.hostname !== X_VIDEO_HOST) return false;
+  return X_INIT_SEGMENT_PATH.test(url.pathname);
+}
+
+/**
+ * X / Twitter 同一帖子的稳定媒体键。
+ *
+ * 页面会同时出现主清单（`/pl/<id>.m3u8`）和多条完整 MP4（`/vid/avc1/<码率>/<宽x高>/…mp4`），
+ * 它们共用 `/amplify_video/<mediaId>/` 前缀。用它把两者收拢成同一媒体，避免面板里
+ * 同一段视频出现多行、也避免默认档位选到只有视频轨的地址。
+ */
+export function xMediaKey(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.hostname !== X_VIDEO_HOST) return null;
+  const match = X_VIDEO_ID_PATH.exec(url.pathname);
+  return match && safeId(match[1]) ? `x:${match[1]}` : null;
+}
+
+/**
+ * 是否为「完整」的 X 媒体地址：清单，或 `/vid|aud/<codec>/<码率>/…` 下的完整文件。
+ * 初始化段（码率 0）与 `.m4s` 分片都不算。
+ */
+export function isCompleteXMediaUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.hostname !== X_VIDEO_HOST) return false;
+  if (isXInitSegmentUrl(raw)) return false;
+  if (/\.m4s$/i.test(url.pathname)) return false;
+  return /\/pl\/[^/]+\.m3u8$/i.test(url.pathname) || /\.mp4$/i.test(url.pathname);
 }

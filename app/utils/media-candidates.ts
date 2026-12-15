@@ -12,7 +12,7 @@ import { hostMatches } from "@/rules/glob";
 import { extractExtension } from "@/rules/url";
 import { normalizeDashManifest, SEGMENT_PLACEHOLDER } from "./dash-manifest";
 import { hlsSegmentDir, type HlsPlaylistEntry, type HlsPlaylistInfo } from "./hls-playlist";
-import { parseXMediaUrl } from "./x-media";
+import { isCompleteXMediaUrl, isXInitSegmentUrl, parseXMediaUrl, xMediaKey } from "./x-media";
 
 export type MediaCandidateSource =
   | "direct"
@@ -122,7 +122,8 @@ function pagePathKey(url: string | undefined): string {
 
 function isFragmentUrl(url: string): boolean {
   const ext = extractExtension(url);
-  return ext === "m4s" || ext === "ts";
+  // X 的 DASH 初始化段是 `.mp4`，但同样只是一段头部，不能当作完整视频。
+  return ext === "m4s" || ext === "ts" || isXInitSegmentUrl(url);
 }
 
 /**
@@ -959,9 +960,59 @@ export function buildMediaCandidates(
     });
   }
 
+  // X / Twitter 的同一段视频会同时暴露主清单（`/pl/<id>.m3u8`）和几条完整 MP4
+  // （`/vid/avc1/<码率>/<宽x高>/…mp4`）。它们属于同一媒体，只是取源方式不同：
+  // 清单需要下载器拼分片、合并音轨，完整 MP4 本身已经带声音。分成多行会让用户
+  // 看到同一视频重复出现，也容易点到只有视频轨的地址；这里收拢成一个候选，
+  // 完整 MP4 作为各清晰度档，清单保留一条「自动」作为兜底。
+  const xMediaGroups = new Map<string, MediaCandidate[]>();
+  for (const candidate of candidates) {
+    if (!candidate.downloadable) continue;
+    if (candidate.source !== "hls" && candidate.source !== "direct") continue;
+    const keys = new Set<string>();
+    let mixed = false;
+    for (const variant of candidate.variants) {
+      const key = xMediaKey(variant.videoUrl);
+      if (!key) {
+        mixed = true;
+        break;
+      }
+      keys.add(key);
+    }
+    if (mixed || keys.size !== 1) continue;
+    const [key] = [...keys];
+    xMediaGroups.set(key, [...(xMediaGroups.get(key) ?? []), candidate]);
+  }
+  const absorbedXMedia = new Set<string>();
+  for (const group of xMediaGroups.values()) {
+    if (group.length < 2) continue;
+    const hls = group.find((candidate) => candidate.source === "hls");
+    const base = hls ?? group[0];
+    const mp4Variants = group
+      .flatMap((candidate) => candidate.variants)
+      .filter((variant) => isCompleteXMediaUrl(variant.videoUrl) && /\.mp4$/i.test(variant.videoUrl));
+    const seenMp4 = new Set<string>();
+    const uniqueMp4 = mp4Variants
+      .filter((variant) => {
+        if (seenMp4.has(variant.videoUrl)) return false;
+        seenMp4.add(variant.videoUrl);
+        return true;
+      })
+      .sort((a, b) => compareVariantQuality(b, a));
+    if (uniqueMp4.length === 0) continue;
+    const fallback = hls ? hls.variants.filter((variant) => !/\.mp4$/i.test(variant.videoUrl)) : [];
+    base.variants = [...uniqueMp4, ...fallback];
+    base.rawResourceIds = Array.from(new Set(group.flatMap((candidate) => candidate.rawResourceIds)));
+    base.fragmentCount = group.reduce((sum, candidate) => sum + candidate.fragmentCount, 0);
+    if (group.some((candidate) => candidate.protected)) base.protected = true;
+    for (const candidate of group) {
+      if (candidate !== base) absorbedXMedia.add(candidate.id);
+    }
+  }
+
   // X / Twitter 的页面标题常是「嵌入式视频」这类占位文案。媒体路径里带稳定的
   // 媒体 ID，优先用它作为标题，避免图片/视频被命名成同一串页面标题。
-  const titledCandidates = candidates.map((candidate) => {
+  const titledCandidates = candidates.filter((candidate) => !absorbedXMedia.has(candidate.id)).map((candidate) => {
     if (!candidate.downloadable) return candidate;
     for (const variant of candidate.variants) {
       const media = parseXMediaUrl(variant.videoUrl);

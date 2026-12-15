@@ -557,6 +557,102 @@ describe("buildMediaCandidates", () => {
     expect(fragments?.downloadable).toBe(false);
     expect(fragments?.fragmentCount).toBe(2);
   });
+
+  test("X 的 DASH 初始化段（/0/0/ 下的 .mp4）不当作完整视频", () => {
+    const initUrl =
+      "https://video.twimg.com/amplify_video/2130173987808567296/vid/avc1/0/0/1280x1200/VOq5rAER2W8y_Mfd.mp4";
+    const resources = [
+      resource({ id: "x-init", url: initUrl, type: "video", size: 824, mimeType: "video/mp4" }),
+    ];
+
+    const candidates = buildMediaCandidates(resources, {
+      pageTitle: "嵌入式视频",
+      pageUrl: "https://x.com/someone/status/1",
+      fallbackTitle: "Video",
+    });
+
+    // 初始化段只有 moov 头，单独下载得到 824 B 的不可播放文件。
+    expect(candidates.filter((candidate) => candidate.downloadable)).toHaveLength(0);
+    expect(candidates.some((candidate) => candidate.source === "direct")).toBe(false);
+  });
+
+  test("X 的初始化段被同媒体 HLS 清单吸收，不再单独成行", () => {
+    const mediaId = "2130173987808567296";
+    const playlistUrl = `https://video.twimg.com/amplify_video/${mediaId}/pl/N5553uAV_bGxvkcm.m3u8`;
+    const initUrl = `https://video.twimg.com/amplify_video/${mediaId}/vid/avc1/0/0/1280x1200/VOq5rAER2W8y_Mfd.mp4`;
+    const segmentUrl = `https://video.twimg.com/amplify_video/${mediaId}/vid/avc1/0/3000/1280x1200/pz-W-LBFVXEN2dh1.m4s`;
+    const resources = [
+      resource({
+        id: "x-m3u8",
+        url: playlistUrl,
+        type: "stream",
+        mimeType: "application/vnd.apple.mpegurl",
+      }),
+      resource({ id: "x-init", url: initUrl, type: "video", size: 824, mimeType: "video/mp4" }),
+      resource({ id: "x-seg", url: segmentUrl, type: "video", size: 430_475, mimeType: "video/mp4" }),
+    ];
+
+    const candidates = buildMediaCandidates(resources, {
+      pageTitle: "嵌入式视频",
+      pageUrl: "https://x.com/someone/status/1",
+      fallbackTitle: "Video",
+      hlsPlaylists: [
+        {
+          url: playlistUrl,
+          playlist: {
+            children: [],
+            segmentDirs: [
+              "https://video.twimg.com/amplify_video/2130173987808567296/vid/avc1/0/0/1280x1200/",
+              "https://video.twimg.com/amplify_video/2130173987808567296/vid/avc1/0/3000/1280x1200/",
+            ],
+          },
+        },
+      ],
+    });
+
+    const downloadable = candidates.filter((candidate) => candidate.downloadable);
+    expect(downloadable).toHaveLength(1);
+    expect(downloadable[0].source).toBe("hls");
+    // 清单候选只提交 .m3u8 本身；初始化段 / 分片只作为内部证据。
+    expect(downloadable[0].variants.map((variant) => variant.videoUrl)).toEqual([playlistUrl]);
+    expect(candidates.some((candidate) => candidate.source === "direct")).toBe(false);
+    expect(downloadable[0].rawResourceIds).toEqual(expect.arrayContaining(["x-init", "x-seg"]));
+  });
+
+  test("X 同一视频的清单与完整 MP4 收拢成一个候选，默认取最高清完整 MP4", () => {
+    const mediaId = "2132094080796483584";
+    const playlistUrl = `https://video.twimg.com/amplify_video/${mediaId}/pl/olgyHAHSrdcjhfBK.m3u8?v=cfc`;
+    const mp4 = (size: string, name: string, height: number) =>
+      `https://video.twimg.com/amplify_video/${mediaId}/vid/avc1/${size}/${name}.mp4`;
+    const resources = [
+      resource({
+        id: "x-hls",
+        url: playlistUrl,
+        type: "stream",
+        mimeType: "application/vnd.apple.mpegurl",
+      }),
+      resource({ id: "x-720", url: mp4("960x720", "K3Y7hixGk1BEOGFy", 720), type: "video", quality: "720p", mimeType: "video/mp4" }),
+      resource({ id: "x-360", url: mp4("480x360", "5Te9DSrcvDx0WkL_", 360), type: "video", quality: "360p", mimeType: "video/mp4" }),
+    ];
+
+    const candidates = buildMediaCandidates(resources, {
+      pageTitle: "嵌入式视频",
+      pageUrl: "https://x.com/maxinspo/status/2132094639792423271",
+      fallbackTitle: "Video",
+      hlsPlaylists: [
+        { url: playlistUrl, playlist: { children: [], segmentDirs: [] } },
+      ],
+    });
+
+    const downloadable = candidates.filter((candidate) => candidate.downloadable);
+    expect(downloadable).toHaveLength(1);
+    // 默认档位应是最高清完整 MP4，而不是清单或低清档。
+    expect(defaultCandidateVariant(downloadable[0])?.videoUrl).toBe(mp4("960x720", "K3Y7hixGk1BEOGFy", 720));
+    // 清单作为兜底仍保留在档位里。
+    expect(downloadable[0].variants.map((variant) => variant.videoUrl)).toContain(playlistUrl);
+    // 两个完整 MP4 的原始资源都被收进同一候选。
+    expect(downloadable[0].rawResourceIds).toEqual(expect.arrayContaining(["x-hls", "x-720", "x-360"]));
+  });
 });
 
 describe("同一媒体的多份清单与画质档", () => {

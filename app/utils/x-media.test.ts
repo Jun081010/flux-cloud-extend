@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { parseXMediaUrl, xImageFilename, xMediaBaseName, xMediaFilename, xVideoThumbMediaId } from "./x-media";
+import {
+  isXInitSegmentUrl,
+  parseXMediaUrl,
+  xImageFilename,
+  xMediaBaseName,
+  xMediaFilename,
+  xVideoThumbMediaId,
+} from "./x-media";
 
 describe("X 媒体地址", () => {
   test("pbs 图片按 format 查询补正确扩展名", () => {
@@ -73,5 +80,28 @@ describe("X 媒体地址", () => {
     expect(xVideoThumbMediaId("https://pbs.twimg.com/tweet_video_thumb/999/img/x.jpg")).toBe("999");
     expect(xVideoThumbMediaId("https://pbs.twimg.com/media/AbC?format=jpg&name=orig")).toBeNull();
     expect(xVideoThumbMediaId("https://pbs.twimg.com.evil.test/amplify_video_thumb/1/img/a.jpg")).toBeNull();
+  });
+
+  test("识别 /0/0/ 下的 DASH 初始化段，不把完整视频误判", () => {
+    expect(
+      isXInitSegmentUrl(
+        "https://video.twimg.com/amplify_video/2130173987808567296/vid/avc1/0/0/1280x1200/VOq5rAER2W8y_Mfd.mp4",
+      ),
+    ).toBe(true);
+    expect(
+      isXInitSegmentUrl(
+        "https://video.twimg.com/amplify_video/2130185628356927489/aud/mp4a/0/0/1EPiyt8QwZR_Lxl5.mp4",
+      ),
+    ).toBe(true);
+    // 完整媒体走 /<码率>/ 目录，码率不为 0
+    expect(
+      isXInitSegmentUrl(
+        "https://video.twimg.com/amplify_video/2130185628356927489/vid/avc1/832000/1280x720/RgFf9wQNAwEA6ADj.mp4",
+      ),
+    ).toBe(false);
+    expect(isXInitSegmentUrl("https://video.twimg.com/amplify_video/1/pl/a.m3u8")).toBe(false);
+    expect(
+      isXInitSegmentUrl("https://video.twimg.com.evil.test/amplify_video/1/vid/avc1/0/0/x.mp4"),
+    ).toBe(false);
   });
 });
