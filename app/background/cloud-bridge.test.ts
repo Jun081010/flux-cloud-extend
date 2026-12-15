@@ -52,6 +52,9 @@ const browserMock = {
     getURL(path: string): string {
       return `chrome-extension://test${path}`;
     },
+    getManifest(): { version: string } {
+      return { version: "0.1.56" };
+    },
   },
   storage: {
     local: {
@@ -68,8 +71,9 @@ const browserMock = {
     },
   },
   scripting: {
-    async executeScript(call: ExecuteScriptCall): Promise<void> {
+    async executeScript(call: ExecuteScriptCall): Promise<{ result?: unknown }[]> {
       executeScripts.push(call);
+      return [{ result: false }];
     },
   },
   tabs: {
@@ -260,6 +264,24 @@ describe("handleCloudInject", () => {
       "/cloud/linkswift.bundle.js",
     ]);
     assert.equal(executeScripts[1].world, "MAIN");
+  });
+
+  test("页面已有旧 LinkSwift 时只换线，不重复注入脚本", async () => {
+    resetState();
+    const original = browserMock.scripting.executeScript;
+    browserMock.scripting.executeScript = async (call: ExecuteScriptCall) => {
+      executeScripts.push(call);
+      return [{ result: true }];
+    };
+    try {
+      const result = await bridge.handleCloudInject("c".repeat(32), cloudSender());
+      assert.deepEqual(result, { ok: true });
+      assert.equal(executeScripts.length, 1, "rebind must not re-run BOOT_FILES");
+      assert.equal(executeScripts[0].world, "MAIN");
+      assert.ok(executeScripts[0].func, "rebind is passed as a MAIN-world function");
+    } finally {
+      browserMock.scripting.executeScript = original;
+    }
   });
 
   test("同路径的自动解析凭据会转成一次性 boot 标记", async () => {
