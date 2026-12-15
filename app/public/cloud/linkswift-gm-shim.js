@@ -15,6 +15,8 @@
 
   let channelId = boot.channelId;
   const extensionVersion = typeof boot.extensionVersion === "string" ? boot.extensionVersion : "";
+  /** 当前页 LinkSwift 构建标识；换线时与 background 传来的值比对，不一致必须整包重装。 */
+  const buildId = typeof boot.buildId === "string" ? boot.buildId : "";
   const initialValues = boot.values && typeof boot.values === "object" ? boot.values : {};
   const resources = boot.resources && typeof boot.resources === "object" ? boot.resources : {};
   const values = new Map(Object.entries(initialValues));
@@ -27,11 +29,14 @@
    */
   window.__FLUXDOWN_LINKSWIFT_REBIND__ = function fluxdownRebind(next) {
     if (!next || typeof next.channelId !== "string" || !/^[a-f0-9]{32}$/.test(next.channelId)) return false;
+    // 扩展升级后仅换 channel 会让页面继续跑旧版补丁（例如旧的百度转存参数），必须返回 false 触发重装。
+    if (typeof next.buildId !== "string" || next.buildId !== buildId) return false;
     channelId = next.channelId;
     for (const request of pending.values()) clearTimeout(request.timer);
     pending.clear();
     return true;
   };
+  window.__FLUXDOWN_LINKSWIFT_BUILD__ = buildId;
   /**
    * 旧实例即使扩展上下文失效，也必须能被新 content script 判定为“可换线而不是重装”。
    */
