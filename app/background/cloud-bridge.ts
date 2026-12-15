@@ -33,6 +33,11 @@ const BOOT_FILES = [
   "/cloud/baidu-page.js",
   "/cloud/linkswift.bundle.js",
 ];
+/**
+ * LinkSwift 补丁的构建标识：只换 channel 不会更新页面里已注入的旧代码，
+ * 扩展升级后必须比对它，不一致时整包重装，否则旧版转存/直链逻辑会一直留在页面里。
+ */
+const LINKSWIFT_BUILD_ID = "0.1.56";
 const BAIDU_OAUTH_PATH = "/oauth/2.0/authorize";
 const LINKSWIFT_INIT = {
   code: "865746",
@@ -372,6 +377,7 @@ export async function handleCloudInject(
       // 扩展更新 / 重载后，页面里旧的 cloud.content 已随旧扩展上下文失效，
       // 它建立的通道不会再有人应答。boot 带版本号，页面侧据此判断是否需要重建。
       extensionVersion: browser.runtime.getManifest().version,
+      buildId: LINKSWIFT_BUILD_ID,
     } as const;
     const first = await browser.scripting.executeScript({
       target: { tabId: page.tabId, frameIds: [0] },
@@ -384,11 +390,11 @@ export async function handleCloudInject(
          * 重装会让 LinkSwift 再挂一套菜单 / 事件，导致按钮重复、请求重复。
          */
         const rebind = (globalThis as {
-          __FLUXDOWN_LINKSWIFT_REBIND__?: (next: { channelId: string; extensionVersion?: string }) => boolean;
+          __FLUXDOWN_LINKSWIFT_REBIND__?: (next: { channelId: string; extensionVersion?: string; buildId?: string }) => boolean;
         }).__FLUXDOWN_LINKSWIFT_REBIND__;
         if (typeof rebind === "function") {
           try {
-            if (rebind({ channelId: data.channelId, extensionVersion: data.extensionVersion }) === true) return true;
+            if (rebind({ channelId: data.channelId, extensionVersion: data.extensionVersion, buildId: data.buildId }) === true) return true;
           } catch {
             /* 旧实例状态异常：走完整重装 */
           }
