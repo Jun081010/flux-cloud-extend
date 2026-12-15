@@ -369,17 +369,36 @@ export async function handleCloudInject(
       resources,
       expectedOrigin: new URL(page.pageUrl).origin,
       injectedAt: Date.now(),
+      // 扩展更新 / 重载后，页面里旧的 cloud.content 已随旧扩展上下文失效，
+      // 它建立的通道不会再有人应答。boot 带版本号，页面侧据此判断是否需要重建。
+      extensionVersion: browser.runtime.getManifest().version,
     } as const;
-    await browser.scripting.executeScript({
+    const first = await browser.scripting.executeScript({
       target: { tabId: page.tabId, frameIds: [0] },
       world: "MAIN",
       injectImmediately: true,
       func: (data: typeof boot) => {
-        if (location.origin !== data.expectedOrigin) return;
+        if (location.origin !== data.expectedOrigin) return false;
+        /**
+         * 页面里已有旧版本 LinkSwift（它的 channel 已随扩展上下文失效）：只换线，不重装。
+         * 重装会让 LinkSwift 再挂一套菜单 / 事件，导致按钮重复、请求重复。
+         */
+        const rebind = (globalThis as {
+          __FLUXDOWN_LINKSWIFT_REBIND__?: (next: { channelId: string; extensionVersion?: string }) => boolean;
+        }).__FLUXDOWN_LINKSWIFT_REBIND__;
+        if (typeof rebind === "function") {
+          try {
+            if (rebind({ channelId: data.channelId, extensionVersion: data.extensionVersion }) === true) return true;
+          } catch {
+            /* 旧实例状态异常：走完整重装 */
+          }
+        }
         (globalThis as { __FLUXDOWN_LINKSWIFT_BOOT__?: typeof boot }).__FLUXDOWN_LINKSWIFT_BOOT__ = data;
+        return false;
       },
       args: [boot],
     });
+    if (first?.some((entry: { result?: unknown }) => entry.result === true)) return { ok: true };
     if (!(await tabStillMatches(page.tabId, page.pageUrl))) return { ok: false, reason: "tab navigated" };
     await browser.scripting.executeScript({
       target: { tabId: page.tabId, frameIds: [0] },

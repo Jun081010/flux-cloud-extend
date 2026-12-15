@@ -13,12 +13,29 @@
     return;
   }
 
-  const channelId = boot.channelId;
+  let channelId = boot.channelId;
+  const extensionVersion = typeof boot.extensionVersion === "string" ? boot.extensionVersion : "";
   const initialValues = boot.values && typeof boot.values === "object" ? boot.values : {};
   const resources = boot.resources && typeof boot.resources === "object" ? boot.resources : {};
   const values = new Map(Object.entries(initialValues));
   const pending = new Map();
   let nextRequestId = 1;
+
+  /**
+   * 扩展更新 / 重载后，页面里的旧 content script 已失效，但本 shim 与 LinkSwift 实例仍在。
+   * 重新注入 content script 时会带着新 channel 调这里做“换线”，避免整包重跑导致菜单重复。
+   */
+  window.__FLUXDOWN_LINKSWIFT_REBIND__ = function fluxdownRebind(next) {
+    if (!next || typeof next.channelId !== "string" || !/^[a-f0-9]{32}$/.test(next.channelId)) return false;
+    channelId = next.channelId;
+    for (const request of pending.values()) clearTimeout(request.timer);
+    pending.clear();
+    return true;
+  };
+  /**
+   * 旧实例即使扩展上下文失效，也必须能被新 content script 判定为“可换线而不是重装”。
+   */
+  window.__FLUXDOWN_LINKSWIFT_ALIVE__ = true;
 
   function cloneValue(value) {
     if (value === null || typeof value !== "object") return value;
@@ -41,6 +58,19 @@
     window.postMessage(message, window.location.origin);
   }
 
+  /**
+   * 扩展更新 / 重载后，页面里旧 content script 的扩展上下文已失效：
+   * runtime.sendMessage 会抛 "Extension context invalidated"。
+   * 这类错误不能只显示原文，否则用户不知道要刷新页面。
+   */
+  function describeError(error) {
+    const text = String(error?.message ?? error ?? "unknown error");
+    if (/Extension context invalidated|Receiving end does not exist|message port closed/i.test(text)) {
+      return "扩展已更新或重新加载，当前页面里的桥接已失效。请刷新此页面后重试（版本 " + (extensionVersion || "未知") + "）。";
+    }
+    return text;
+  }
+
   function cancelPending(id) {
     const request = pending.get(id);
     if (!request) return false;
@@ -58,7 +88,7 @@
     pending.delete(message.id);
     clearTimeout(request.timer);
     if (message.ok) request.resolve(message.result);
-    else request.reject(new Error(message.error || "request failed"));
+    else request.reject(new Error(describeError(message.error || "request failed")));
   });
 
   function callBackground(op, args = {}, timeoutMs = 30_000) {
@@ -66,13 +96,18 @@
       const id = `fluxdown-${nextRequestId++}`;
       const timer = setTimeout(() => {
         cancelPending(id);
-        reject(new Error(`FluxDown ${op} timed out`));
+        reject(new Error(`FluxDown ${op} 请求超时，请确认桌面端已启动，并刷新页面后重试`));
       }, timeoutMs);
       pending.set(id, { resolve, reject, timer });
-      window.postMessage(
-        { __fluxdown: 1, channel: channelId, id, op, args },
-        window.location.origin,
-      );
+      try {
+        window.postMessage(
+          { __fluxdown: 1, channel: channelId, id, op, args },
+          window.location.origin,
+        );
+      } catch (error) {
+        cancelPending(id);
+        reject(new Error(describeError(error)));
+      }
     });
   }
 
@@ -247,7 +282,7 @@
     promise
       .then((response) => {
         if (response?.ok !== true) {
-          const error = new Error(response?.error || "network request failed");
+          const error = new Error(describeError(response?.error || "网络请求失败"));
           finish(options.onerror, error, "error");
           return;
         }
@@ -255,8 +290,9 @@
         finish(options.onload, result, "load");
       })
       .catch((error) => {
-        const isTimeout = /timed out/i.test(error?.message || "");
-        finish(isTimeout && typeof options.ontimeout === "function" ? options.ontimeout : options.onerror, error, "error");
+        const isTimeout = /timed out|请求超时/i.test(error?.message || "");
+        const described = new Error(describeError(error));
+        finish(isTimeout && typeof options.ontimeout === "function" ? options.ontimeout : options.onerror, described, "error");
       });
 
     return handle;

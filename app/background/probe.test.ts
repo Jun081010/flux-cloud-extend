@@ -112,6 +112,18 @@ describe("页面探测恢复", () => {
     expect(probeStateOf(tab)).toBe("live");
   });
 
+  test("网盘页面补注入时同时重建页面桥（cloud.js）", async () => {
+    const tab = nextTab++;
+    tabs.set(tab, { url: "https://pan.baidu.com/s/1abc", status: "complete" });
+    await probeTab(tab);
+    expect(injected.map((i) => [i.files[0], i.world, i.frameIds])).toEqual([
+      ["/content-scripts/page-hooks.js", "MAIN", undefined],
+      ["/content-scripts/sensor.js", undefined, undefined],
+      ["/content-scripts/panel.js", undefined, [0]],
+      ["/content-scripts/cloud.js", undefined, [0]],
+    ]);
+  });
+
   test("注入被拒：记为 unavailable，同一文档不再重试；开始加载新文档后重新检查", async () => {
     const tab = nextTab++;
     tabs.set(tab, { url: "https://chromewebstore.google.com/detail/x", status: "complete" });

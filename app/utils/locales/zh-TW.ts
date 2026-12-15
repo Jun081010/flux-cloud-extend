@@ -213,6 +213,7 @@ const zhTW = {
   "panel.cloudEmpty": "目前目錄沒有檔案",
   "panel.cloudLoadFailed": "讀取網盤目錄失敗",
   "panel.cloudRetry": "重試",
+  "panel.cloudReload": "重新整理頁面",
   "panel.cloudOpen": "開啟",
   "panel.cloudDownload": "下載",
   "panel.cloudFolder": "資料夾",

@@ -33,6 +33,23 @@ const PANEL_H = 460;
 type Side = "left" | "right";
 type DropFeedback = { x: number; y: number; width: number; height: number; kind: string };
 
+/**
+ * 扩展更新 / 重载后，旧内容脚本的扩展上下文会失效，页面里只剩 DOM。
+ * 这类错误统一改成可操作的提示，并提供一键刷新。
+ */
+const STALE_CONTEXT_PATTERN = /Extension context invalidated|Receiving end does not exist|message port closed|扩展已更新|桥接已失效/i;
+
+function normalizeCloudError(value: unknown): string {
+  const text = value instanceof Error ? value.message : typeof value === "string" ? value : "";
+  if (STALE_CONTEXT_PATTERN.test(text)) return "扩展已更新或重新加载，当前页面里的桥接已失效。请刷新此页面后重试。";
+  return text;
+}
+
+function isStaleContext(value: unknown): boolean {
+  const text = value instanceof Error ? value.message : typeof value === "string" ? value : "";
+  return STALE_CONTEXT_PATTERN.test(text);
+}
+
 /** 百度分享页：悬浮球直接和 MAIN world 的 baidu-page.js 通信，绕开后台 scripting.executeScript。 */
 type BaiduPageResult = {
   ok: boolean;
@@ -105,6 +122,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   // 只重新 list 会让用户以为“登录后仍然失败”（登录态已恢复但下载没重发）。
   const [cloudRetryFile, setCloudRetryFile] = useState<CloudPageFile | null>(null);
   const [cloudBusyId, setCloudBusyId] = useState<string | null>(null);
+  const [cloudStale, setCloudStale] = useState(false);
   const [side, setSide] = useState<Side>("right");
   const [y, setY] = useState(() => Math.round(window.innerHeight * 0.4));
   const [dragLeft, setDragLeft] = useState<number | null>(null);
@@ -134,13 +152,28 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
 
   const applyCloudResult = (res: { ok: boolean; items?: CloudPageFile[]; path?: string[]; canUp?: boolean; error?: string } | null) => {
     if (!res?.ok) {
-      setCloudError(res?.error || t("panel.cloudLoadFailed"));
+      setCloudError(normalizeCloudError(res?.error) || t("panel.cloudLoadFailed"));
+      setCloudStale(isStaleContext(res?.error));
       return false;
     }
+    setCloudStale(false);
     setCloudItems(res.items ?? []);
     setCloudPath(res.path ?? []);
     setCloudCanUp(!!res.canUp);
     return true;
+  };
+
+  const runCloudAction = async <T,>(task: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await task();
+    } catch (error) {
+      const text = normalizeCloudError(error);
+      if (text) {
+        setCloudError(text);
+        setCloudStale(isStaleContext(error));
+      }
+      return null;
+    }
   };
 
   const loadCloudDir = async (op: "list" | "up"): Promise<void> => {
@@ -148,9 +181,9 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     setCloudLoading(true);
     setCloudError(null);
     setCloudRetryFile(null);
-    const res = cloudVendor?.id === "baidu"
-      ? await baiduPageRequest(op)
-      : await sendAction<"cloudPage">({ action: "cloudPage", op }).catch(() => null);
+    const res = await runCloudAction(() => cloudVendor?.id === "baidu"
+      ? baiduPageRequest(op)
+      : sendAction<"cloudPage">({ action: "cloudPage", op }));
     setCloudLoading(false);
     applyCloudResult(res);
   };
@@ -159,9 +192,9 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     if (!cloudBrowsable) return;
     setCloudBusyId(file.id);
     setCloudError(null);
-    const res = cloudVendor?.id === "baidu"
-      ? await baiduPageRequest("open", file.id)
-      : await sendAction<"cloudPage">({ action: "cloudPage", op: "open", id: file.id }).catch(() => null);
+    const res = await runCloudAction(() => cloudVendor?.id === "baidu"
+      ? baiduPageRequest("open", file.id)
+      : sendAction<"cloudPage">({ action: "cloudPage", op: "open", id: file.id }));
     setCloudBusyId(null);
     applyCloudResult(res);
   };
@@ -172,39 +205,52 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     setCloudError(null);
     setCloudRetryFile(null);
     const baidu = cloudVendor?.id === "baidu";
-    const pageRes = baidu
-      ? await baiduPageRequest("download", file.id)
-      : await sendAction<"cloudPage">({ action: "cloudPage", op: "download", id: file.id }).catch(() => null);
+    const pageRes = await runCloudAction(() => baidu
+      ? baiduPageRequest("download", file.id)
+      : sendAction<"cloudPage">({ action: "cloudPage", op: "download", id: file.id }));
     setCloudBusyId(null);
     if (!baidu) {
       if (pageRes?.ok) showToast(t("list.sent"), "success");
       else {
-        setCloudError(pageRes?.error || t("list.sendFailed"));
+        if (pageRes?.error) {
+          setCloudError(normalizeCloudError(pageRes.error));
+          setCloudStale(isStaleContext(pageRes.error));
+        } else {
+          setCloudError(t("list.sendFailed"));
+        }
         setCloudRetryFile(file);
       }
       return;
     }
     if (!pageRes?.ok || typeof pageRes.url !== "string" || pageRes.url.length === 0) {
-      setCloudError(pageRes?.error || t("list.sendFailed"));
+      if (pageRes?.error) {
+        setCloudError(normalizeCloudError(pageRes.error));
+        setCloudStale(isStaleContext(pageRes.error));
+      } else {
+        setCloudError(t("list.sendFailed"));
+      }
       setCloudRetryFile(file);
       return;
     }
-    const send = await sendAction<"cloudDownload">({
+    const pageUrl = pageRes.url;
+    const send = await runCloudAction(() => sendAction<"cloudDownload">({
       action: "cloudDownload",
       items: [{
-        url: pageRes.url,
+        url: pageUrl,
         filename: typeof pageRes.filename === "string" ? pageRes.filename : undefined,
         size: typeof pageRes.size === "number" ? pageRes.size : undefined,
         headers: pageRes.headers && typeof pageRes.headers === "object" ? pageRes.headers : undefined,
         referrer: location.href,
       }],
-    }).catch(() => null);
+    }));
     if (send?.ok && send.success && send.failed === 0) showToast(t("list.sent"), "success");
     else if (send && !send.ok) {
-      setCloudError(send.error || t("list.sendFailed"));
+      setCloudError(normalizeCloudError(send.error) || t("list.sendFailed"));
+      setCloudStale(isStaleContext(send.error));
       setCloudRetryFile(file);
     } else if (send && !send.success) {
-      setCloudError(send.message || t("list.sendFailed"));
+      setCloudError(normalizeCloudError(send.message) || t("list.sendFailed"));
+      setCloudStale(isStaleContext(send.message));
       setCloudRetryFile(file);
     } else {
       setCloudError(t("list.sendFailed"));
@@ -679,12 +725,18 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
               {cloudError ? (
                 <div class="fd-cloud-status fd-cloud-error">
                   <span>{cloudError}</span>
-                  <button
-                    type="button"
-                    onClick={() => void (cloudRetryFile ? downloadCloudFile(cloudRetryFile) : loadCloudDir("list"))}
-                  >
-                    {t("panel.cloudRetry")}
-                  </button>
+                  {cloudStale ? (
+                    <button type="button" onClick={() => window.location.reload()}>
+                      {t("panel.cloudReload")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void (cloudRetryFile ? downloadCloudFile(cloudRetryFile) : loadCloudDir("list"))}
+                    >
+                      {t("panel.cloudRetry")}
+                    </button>
+                  )}
                 </div>
               ) : null}
               {!cloudLoading && cloudItems.length === 0 && !cloudError ? (

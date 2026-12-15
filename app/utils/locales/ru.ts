@@ -224,6 +224,7 @@ const ru: Record<MessageKey, string> = {
   "panel.cloudEmpty": "Папка пуста",
   "panel.cloudLoadFailed": "Не удалось прочитать папку облака",
   "panel.cloudRetry": "Повторить",
+  "panel.cloudReload": "Обновить страницу",
   "panel.cloudOpen": "Открыть",
   "panel.cloudDownload": "Скачать",
   "panel.cloudFolder": "Папка",

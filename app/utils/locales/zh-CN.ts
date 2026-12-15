@@ -211,6 +211,7 @@ const zhCN = {
   "panel.cloudEmpty": "当前目录没有文件",
   "panel.cloudLoadFailed": "读取网盘目录失败",
   "panel.cloudRetry": "重试",
+  "panel.cloudReload": "刷新页面",
   "panel.cloudOpen": "打开",
   "panel.cloudDownload": "下载",
   "panel.cloudFolder": "文件夹",

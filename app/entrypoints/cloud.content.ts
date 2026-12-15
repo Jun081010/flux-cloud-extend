@@ -37,6 +37,12 @@ export default defineContentScript({
   runAt: "document_start",
   allFrames: false,
   main() {
+    // 扩展更新 / 重载后 background 会补注入本脚本；同一文档只允许一个通道实例，
+    // 否则会出现两套 channel、两套应答，甚至重复注入 LinkSwift。
+    const guard = window as unknown as { __FLUXDOWN_CLOUD_CONTENT__?: boolean };
+    if (guard.__FLUXDOWN_CLOUD_CONTENT__) return;
+    guard.__FLUXDOWN_CLOUD_CONTENT__ = true;
+
     const channelId = randomChannelId();
     const origin = location.origin;
     let disposed = false;

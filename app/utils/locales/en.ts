@@ -224,6 +224,7 @@ const en: Record<MessageKey, string> = {
   "panel.cloudEmpty": "This folder is empty",
   "panel.cloudLoadFailed": "Failed to read the cloud folder",
   "panel.cloudRetry": "Retry",
+  "panel.cloudReload": "Reload page",
   "panel.cloudOpen": "Open",
   "panel.cloudDownload": "Download",
   "panel.cloudFolder": "Folder",

@@ -64,7 +64,8 @@ function testPatchIdempotency() {
   assert.equal(count(patched, 'this.fluxdownSaveShareFiles([item], sData, base.getValue("baidu_access_token"))'), 1, "large-file fallback must call fluxdownSaveShareFiles via this");
   assert.equal(count(patched, "const pollDeadline = Date.now() + 15000;"), 1, "transfer must poll up to 15s for async save");
   assert.equal(count(patched, "return expected > 0 ? Number(file.size) === expected : true;"), 1, "same-name match must include file size");
-  assert.equal(patched.includes("transfer?.errno !== 0 && transfer?.errno !== 4"), true, "errno 4 must not abort polling");
+  assert.equal(count(patched, "Number(transfer?.errno) !== 0 && Number(transfer?.errno) !== 4"), 1, "errno 4 must not abort polling");
+  assert.equal(patched.includes("保存分享文件到 /FluxDown 失败："), true, "transfer failure must explain the target folder and reason");
   assert.equal(count(patched, 'if (base.isType(res.list) === "array") temp.glinks.push({ "id": item.fs_id'), 1, "large-file fallback must not cache res.list string in temp.glinks");
   assert.equal(patched.includes('else item.dlink = `获取下载地址失败：此文件超过直链获取限制'), true, "large-file fallback must keep an explicit Chinese reason");
   assert.equal(patched.includes("保存到网盘</b>后于网盘中下载"), false, "large-file fallback must no longer only show the 'save to netdisk' hint");

@@ -15,6 +15,7 @@ import { browser } from "wxt/browser";
 import type { ContentMessage, HooksInfo, ProbeReply, ProbeState } from "./protocol";
 import { getSession, markTabChanged, onTabChanged, registerSession, setSessionHooks, whenRestored } from "./tab-state";
 import { logWarn } from "@/utils/error-log";
+import { isCloudPageUrl } from "@/utils/cloud-sites";
 
 /** 触发后等待的时间：给正常加载的 sensor 留出登记窗口，并合并同一 tab 的连续触发。 */
 const CHECK_DELAY_MS = 1_000;
@@ -25,6 +26,8 @@ const SESSION_WAIT_MS = 5_000;
 const HOOKS_FILE = "/content-scripts/page-hooks.js";
 const SENSOR_FILE = "/content-scripts/sensor.js";
 const PANEL_FILE = "/content-scripts/panel.js";
+/** 网盘页面桥（cloud.content.ts）：扩展更新后旧实例的 channel 失效，需要重建。 */
+const CLOUD_FILE = "/content-scripts/cloud.js";
 
 /** 本文档的恢复结论；tab 开始加载新文档时清除。 */
 const outcomes = new Map<number, "recovering" | "unavailable">();
@@ -90,6 +93,14 @@ async function inject(tabId: number): Promise<void> {
   await browser.scripting
     .executeScript({ target: { tabId, frameIds: [0] }, files: [PANEL_FILE] })
     .catch((e) => logWarn("[FluxDown] panel reinjection failed:", e));
+  // 网盘页面还要重建页面桥：旧 content script 的扩展上下文失效后，
+  // 页面里的 LinkSwift 仍会 postMessage，但没有人应答（Extension context invalidated）。
+  const tab = await browser.tabs.get(tabId).catch(() => undefined);
+  if (tab?.url && isCloudPageUrl(tab.url)) {
+    await browser.scripting
+      .executeScript({ target: { tabId, frameIds: [0] }, files: [CLOUD_FILE] })
+      .catch((e) => logWarn("[FluxDown] cloud reinjection failed:", e));
+  }
 }
 
 function waitForSession(tabId: number): Promise<boolean> {

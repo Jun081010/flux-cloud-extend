@@ -93,8 +93,16 @@ function createHarness({ resolverError, signError, unavailable = false, linkErro
     const end = patched.indexOf("		getAutoShareFiles() {", start);
     const directStart = patched.indexOf("\t\tasync getShareFilesUrl(items, sData) {");
     const directEnd = patched.indexOf("\t\tasync getFilesList(", directStart);
-    assert.ok(start >= 0 && end > start && directStart >= 0 && directEnd > directStart, "missing LinkSwift resolver methods");
-    vm.runInContext("Object.assign(resolver, {" + patched.slice(directStart, directEnd) + patched.slice(start, end) + "});", scope);
+    const helperStart = patched.indexOf("\t\tfluxdownBaiduWebParams(url) {");
+    const helperEnd = patched.indexOf("\t\tasync fluxdownSaveShareFiles(", helperStart);
+    assert.ok(
+      start >= 0 && end > start && directStart >= 0 && directEnd > directStart && helperStart >= 0 && helperEnd > helperStart,
+      "missing LinkSwift resolver methods",
+    );
+    vm.runInContext(
+      "Object.assign(resolver, {" + patched.slice(directStart, directEnd) + patched.slice(helperStart, helperEnd) + patched.slice(start, end) + "});",
+      scope,
+    );
     fakeWindow.__FLUXDOWN_BAIDU_RESOLVE__ = id => scope.resolver.resolvePanelFile(id);
   }
   vm.runInContext(readFileSync(pageFile, "utf8"), scope, { filename: "baidu-page.js" });

@@ -5769,17 +5769,33 @@ const $baidu = {
 		async getShareData() {
 			// 前置
 			const url = new URL(location.href);
-			const locals = unsafeWindow?.locals?.dump?.();
+			const locals = (() => {
+				try { return unsafeWindow?.locals?.dump?.() || {}; } catch { return {}; }
+			})();
+			const yunData = (() => {
+				try { return unsafeWindow?.yunData || {}; } catch { return {}; }
+			})();
+			const cacheParams = (() => {
+				try { return unsafeWindow?.cache?.list?.config?.params || {}; } catch { return {}; }
+			})();
+			const pageHtml = (() => {
+				try { return String(document.documentElement?.outerHTML || "").slice(0, 2000000); } catch { return ""; }
+			})();
+			const pickValue = (...values) => values.find(value => value !== undefined && value !== null && value !== "" && value !== "undefined" && value !== "null");
+			const fromPageHtml = (pattern) => {
+				const match = pageHtml.match(pattern);
+				return match ? match[1] : undefined;
+			};
 
 			// 参数们
 			const surl = url.pathname.split('/').pop().replace(/^1(.{22})$/, '$1');
 			const pwd = localStorage.getItem(`${surl}_pwd`) || localStorage.getItem(`1${surl}_pwd`) || url.searchParams.get('pwd');
 			const baidu_id = document?.cookie?.split?.('BAIDUID=')?.[1]?.split?.(';')?.[0];
-			const share_uk = locals?.share_uk?.value;
-			const share_id = locals?.shareid?.value;
-			const bds_token = locals?.bdstoken?.value;
-			const js_token = unsafeWindow?.jsToken;
-			const se_key = unsafeWindow?.currentSekey || unsafeWindow?.cache?.list?.config?.params?.sekey;
+			const share_uk = pickValue(locals?.share_uk?.value, yunData?.SHARE_UK, cacheParams?.share_uk, cacheParams?.uk, fromPageHtml(/"share_uk"\s*:\s*"?(\d+)/));
+			const share_id = pickValue(locals?.shareid?.value, yunData?.SHAREID, cacheParams?.shareid, cacheParams?.share_id, fromPageHtml(/"shareid"\s*:\s*"?(\d+)/));
+			const bds_token = pickValue(locals?.bdstoken?.value, yunData?.MYBDSTOKEN, cacheParams?.bdstoken, fromPageHtml(/"bdstoken"\s*:\s*"([^"]+)"/));
+			const js_token = pickValue(unsafeWindow?.jsToken, yunData?.MYJS_TOKEN, cacheParams?.jsToken);
+			const se_key = pickValue(unsafeWindow?.currentSekey, cacheParams?.sekey);
 
 			return {
 				share: {
@@ -6427,7 +6443,8 @@ const $baidu = {
 
 				const res = await base.get(url, { "User-Agent": config.$baidu.api.ua.downloadLink });
 
-				if (!res || res.errno !== 0 || !res.list) {
+				if (!res || typeof res !== "object") throw new Error("百度接口无响应（可能未登录或页面已过期），请刷新页面后重试");
+				if (res.errno !== 0 || !res.list) {
 					// LATER: 错误码处理
 					// https://github.com/hmjz100/LinkSwift/pull/557
 					if (res.errno === 112) throw new Error("提示：<br/>页面已过期，请刷新后重试~<br/>代码：" + res.errno);
@@ -6498,7 +6515,8 @@ const $baidu = {
 
 				const res = await base.post(url, data);
 
-				if (!res || res.errno !== 0 || !res.list) {
+				if (!res || typeof res !== "object") throw new Error("百度接口无响应（可能未登录或页面已过期），请刷新页面后重试");
+				if (res.errno !== 0 || !res.list) {
 					if (res.errno === 112) throw new Error("提示：<br/>页面已过期，请刷新后重试~<br/>代码：" + res.errno);
 					if (res.errno === 9019) {
 						base.delValue("baidu_access_token");
@@ -6646,7 +6664,7 @@ const $baidu = {
 			base.showMainDialog(config.base.dom.method[temp.mode].title, download.generateDOM(), config.base.dom.method[temp.mode].footer);
 		},
 		async resolveShareLinks(files, token) {
-			const shareData = await this.getShareData();
+			const shareData = await this.fluxdownShareContext();
 			const signUrl = new URL(config.$baidu.api.getShareSign);
 			signUrl.searchParams.set('surl', '1' + shareData.share.url);
 			if (shareData.baidu.token) signUrl.searchParams.set('bdstoken', shareData.baidu.token);
@@ -6777,18 +6795,59 @@ const $baidu = {
 			} catch { }
 			return items.length;
 		},
+		fluxdownBaiduWebParams(url) {
+			url.searchParams.set('channel', 'chunlei');
+			url.searchParams.set('web', '1');
+			url.searchParams.set('app_id', '250528');
+			url.searchParams.set('clienttype', '0');
+			return url;
+		},
+		fluxdownIsBlank(value) {
+			return value === undefined || value === null || value === '' || value === 'undefined' || value === 'null';
+		},
+		async fluxdownShareContext() {
+			let data = await this.getShareData().catch(() => null);
+			if (!data || this.fluxdownIsBlank(data.share?.id) || this.fluxdownIsBlank(data.share?.uk)) {
+				await base.sleep(800);
+				data = await this.getShareData().catch(() => null);
+			}
+			if (!data || this.fluxdownIsBlank(data.share?.id) || this.fluxdownIsBlank(data.share?.uk)) {
+				throw new Error('未读取到分享页 shareid / from（页面可能已改版），请刷新分享页后重试');
+			}
+			if (this.fluxdownIsBlank(data.baidu?.token)) {
+				throw new Error('未读取到 bdstoken，请确认已登录百度网盘并刷新分享页');
+			}
+			return data;
+		},
+		fluxdownTransferReason(errno, errmsg) {
+			const code = Number(errno);
+			const known = {
+				2: '参数错误（分享页数据或登录态异常）',
+				"-6": '未登录或登录态已失效，请重新登录百度网盘',
+				12: '文件已在网盘中',
+				112: '分享页面已过期，请刷新后重试',
+				9019: '访问令牌已过期，请重新授权',
+				"-9": '文件不存在或已被删除',
+				"-33": '目标目录不可写'
+			};
+			if (code === 9019) base.delValue('baidu_access_token');
+			const reason = known[code] || (typeof errmsg === 'string' && errmsg ? errmsg : '未知错误');
+			return reason + '（百度错误码 ' + (Number.isFinite(code) ? code : '未知') + '）';
+		},
 		async fluxdownSaveShareFiles(items, sData, token) {
 			token = token || base.getValue("baidu_access_token") || "";
 			if (!token) throw new Error("请先登录百度网盘后再下载");
 			const folder = "/FluxDown";
 			const enc = encodeURIComponent;
+			let share = await this.fluxdownShareContext();
 			const listFolder = () => base.get(config.$baidu.api.getFiles + "&dir=" + enc(folder) + "&access_token=" + enc(token), { "User-Agent": config.$baidu.api.ua.downloadLink });
 			const ensureFolder = async () => {
 				const current = await listFolder();
 				if (current?.errno === 0) return current;
-				const createUrl = "https://pan.baidu.com/api/create?a=commit&bdstoken=" + enc(sData.baidu.token);
+				const createUrl = this.fluxdownBaiduWebParams(new URL("https://pan.baidu.com/api/create?a=commit"));
+				createUrl.searchParams.set("bdstoken", share.baidu.token);
 				const created = await base.post(createUrl, new URLSearchParams({ path: folder, isdir: "1", block_list: "[]" }), { "Content-Type": "application/x-www-form-urlencoded" });
-				if (created?.errno && created.errno !== -8) throw new Error("创建 FluxDown 目录失败：" + (created.errmsg || created.errno));
+				if (created?.errno && created.errno !== -8) throw new Error("创建 /FluxDown 目录失败：" + this.fluxdownTransferReason(created.errno, created.errmsg));
 				return await listFolder();
 			};
 			let listing = await ensureFolder();
@@ -6804,14 +6863,38 @@ const $baidu = {
 			}) || null;
 			const pending = normalized.filter(item => !matchSaved(item));
 			if (pending.length) {
-				const transferUrl = new URL("https://pan.baidu.com/share/transfer");
-				transferUrl.searchParams.set("shareid", String(sData.share.id));
-				transferUrl.searchParams.set("from", String(sData.share.uk));
-				transferUrl.searchParams.set("bdstoken", sData.baidu.token);
-				if (sData.sekey) transferUrl.searchParams.set("sekey", sData.sekey);
-				if (sData.baidu.id) transferUrl.searchParams.set("logid", base.encodeBase(sData.baidu.id));
-				const transfer = await base.post(transferUrl, new URLSearchParams({ fsidlist: JSON.stringify(pending.map(item => item.fs_id)), path: folder }), { "Content-Type": "application/x-www-form-urlencoded" });
-				if (transfer?.errno !== 0 && transfer?.errno !== 4) throw new Error("保存分享文件到网盘失败：" + (transfer?.errmsg || transfer?.errno || "未知错误"));
+				const missing = pending.filter(item => item.fs_id === undefined || item.fs_id === null || item.fs_id === '');
+				if (missing.length) throw new Error("文件缺少 fs_id，无法转存，请刷新分享页后重试");
+				const transferOnce = async (data) => {
+					const transferUrl = this.fluxdownBaiduWebParams(new URL("https://pan.baidu.com/share/transfer"));
+					transferUrl.searchParams.set("shareid", String(data.share.id));
+					transferUrl.searchParams.set("from", String(data.share.uk));
+					transferUrl.searchParams.set("bdstoken", data.baidu.token);
+					if (data.sekey) transferUrl.searchParams.set("sekey", data.sekey);
+					if (data.baidu.id) transferUrl.searchParams.set("logid", base.encodeBase(data.baidu.id));
+					// 新版分享页还要求 sign / timestamp，否则直接返回 errno 2。
+					if (data.sign) transferUrl.searchParams.set("sign", data.sign);
+					if (data.timestamp) transferUrl.searchParams.set("timestamp", String(data.timestamp));
+					return base.post(transferUrl, new URLSearchParams({ fsidlist: JSON.stringify(pending.map(item => item.fs_id)), path: folder }), { "Content-Type": "application/x-www-form-urlencoded" });
+				};
+				if (!share.sign || !share.timestamp) {
+					const signUrl = new URL(config.$baidu.api.getShareSign);
+					signUrl.searchParams.set("surl", "1" + share.share.url);
+					if (share.baidu.token) signUrl.searchParams.set("bdstoken", share.baidu.token);
+					if (share.baidu.id) signUrl.searchParams.set("logid", base.encodeBase(share.baidu.id));
+					const signed = await base.get(signUrl.href).catch(() => null);
+					if (signed?.data?.sign && signed?.data?.timestamp) {
+						share.sign = signed.data.sign;
+						share.timestamp = signed.data.timestamp;
+					}
+				}
+				let transfer = await transferOnce(share);
+				if (Number(transfer?.errno) === 2) {
+					await base.sleep(600);
+					share = await this.fluxdownShareContext();
+					transfer = await transferOnce(share);
+				}
+				if (Number(transfer?.errno) !== 0 && Number(transfer?.errno) !== 4) throw new Error("保存分享文件到 /FluxDown 失败：" + this.fluxdownTransferReason(transfer?.errno, transfer?.errmsg));
 				const pollDeadline = Date.now() + 15000;
 				do {
 					await base.sleep(1000);

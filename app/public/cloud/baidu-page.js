@@ -177,10 +177,28 @@
     const item = visibleFiles().find((entry) => entry.id === id);
     if (!item) return fail("未找到该文件，请刷新目录后重试");
     if (item.isDir) return fail("文件夹不能直接下载，请进入文件夹后选择文件");
-    const resolve = window.__FLUXDOWN_BAIDU_RESOLVE__;
+    const waitResolve = async () => {
+      // 只有页面里确实有（可能正在换线的）LinkSwift 实例时才等待；
+      // 完全没有下载助手时立即报错，避免无意义的 20 秒挂起。
+      const alive = Boolean(window.__FLUXDOWN_LINKSWIFT_ALIVE__);
+      const deadline = Date.now() + (alive ? 20000 : 0);
+      do {
+        const fn = window.__FLUXDOWN_BAIDU_RESOLVE__;
+        if (typeof fn === "function") return fn;
+        if (!alive) break;
+        await sleep(200);
+      } while (Date.now() < deadline);
+      return null;
+    };
+    // 扩展更新后 LinkSwift 会被重新注入，旧页面可能短暂没有 resolve；
+    // 等待新实例挂载，避免直接报“请刷新页面”。
+    const resolve = await waitResolve();
     if (typeof resolve !== "function") return fail("下载助手尚未就绪，请刷新百度分享页后重试");
     try {
       const result = await resolve(id);
+      if (!result || typeof result.url !== "string" || !/^https:\/\//i.test(result.url)) {
+        return fail("百度网盘未返回可用直链，请稍后重试");
+      }
       return { ok: true, url: result.url, headers: result.headers, filename: item.name, size: item.size };
     } catch (error) {
       return fail(String(error?.message || error).replace(/<[^>]+>/g, " "));
