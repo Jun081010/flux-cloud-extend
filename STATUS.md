@@ -1,6 +1,6 @@
 # 项目状态（FluxDown 云盘下载拦截扩展）
 
-最后更新：2026-12-15 · 对应版本 **0.1.57** · 仓库 https://github.com/Jun081010/flux-cloud-extend
+最后更新：2026-12-15 · 对应版本 **0.1.58** · 仓库 https://github.com/Jun081010/flux-cloud-extend
 
 这份文件是交接用的「现在到哪了」：已完成的能力、已知缺陷、架构关键点、取证方式、待办。
 设计与契约细节见 `PROJECT.md`，使用者文档见 `README.md`。
@@ -9,9 +9,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | 最新 Release 标签仍为 v0.1.51，按「小修改最新 Release」约定追加 0.1.57 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.57.zip`（58.1 MB）+ `.zip.sha256` |
-| 分享包 SHA256 | `215020701d936ea115211fc0c1a69221be85be3f6b1c6ad32ac7314d06468ed1` |
-| 扩展版本 | `app/package.json` = manifest = 0.1.57（Edge / Chrome 两套 MV3） |
+| 发布版本 | 最新 Release 标签仍为 v0.1.51，按「小修改最新 Release」约定追加 0.1.58 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.58.zip`（58.1 MB）+ `.zip.sha256` |
+| 分享包 SHA256 | `0f1cea0f208020c44a7f1ca07bc94fd9e30111509b56fec56c71d12849629e57` |
+| 扩展版本 | `app/package.json` = manifest = 0.1.58（Edge / Chrome 两套 MV3） |
 | 自动验证 | GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
 | 本地验证 | `bun run test` 853 项中 852 项通过、1 项跳过、0 失败；`bun run test:node` 42 项通过；`test:cloud`、`test:baidu`、`bun run typecheck` 通过。 |
 | 构建 | `build`（Chrome）、`build:edge`、Windows PowerShell 5.1 打包验证通过；提交 `2a2bb6a` 的 GitHub CI 与 CodeQL 均成功。 |
@@ -46,6 +46,7 @@
 | 0.1.55 | 12-15 | X 同一视频的主清单与多条完整 MP4 收拢为一个候选，默认档位取最高清完整 MP4；清单保留为兜底 |
 | 0.1.56 | 12-15 | 百度分享转存补 `channel/web/app_id/clienttype` 与 `sign/timestamp`，errno 2 自动重取上下文重试一次；扩展更新后重建页面桥（`cloud.js` 补注入 + shim 换线）并给出中文「请刷新页面」提示；换线带 `buildId`，旧构建拒绝换线走整包重装；修复百度下载等待解析器时 `waitResolve` 一次都不检查的缺陷 |
 | 0.1.57 | 12-15 | 面板文件列表改走百度官方 `GET /share/list`（顶层 `root=1`、子目录 `dir=`，`sekey` 取 Cookie `BDCLND`），不再从 Vue 组件树乱抓页面静态资源；`fs_id` 是 19–20 位整数，解析前先转成字符串保留精度，`fsidlist` 用原样字符串拼接（此前 `JSON.parse` 截断末位导致转存指向错误文件、报 `errno 2`）；转存前按「文件名 + 大小」对齐权威 `fs_id`，支持子目录与 `xxx(1).pdf` 同名序号；修复补丁引擎 `replace` 把 `$&` 当特殊模式导致插入代码重复两份的缺陷；`package-release.ps1` 改用 `ZipFile.CreateFromDirectory`，绕开 `Compress-Archive` 打包内置 FFmpeg 时的偶发占用报错 |
+| 0.1.58 | 12-15 | 补齐 0.1.57 遗漏的两处 `fs_id` 精度问题：`/FluxDown` 目录列表（`/api/list`）与 `filemetas` 的 `fsids` 也改为按文本解析、字符串拼接，避免转存成功后取直链时因末位被截断而失败；新增 3 条补丁断言防回归 |
 
 ## 三、已完成能力
 
@@ -133,7 +134,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 
 ### 6.3 未验证项
 
-- 真实网盘登录态下的端到端下载（百度、夸克、123 等）与 FluxDown 任务列表结果；0.1.57 的 `/share/list` + 字符串 `fs_id` 修复尚未在真实分享页完成一次成功下载（需刷新页面后复测）。
+- 真实网盘登录态下的端到端下载（百度、夸克、123 等）与 FluxDown 任务列表结果；0.1.58 的 `/share/list` + 全链路字符串 `fs_id` 修复尚未在真实分享页完成一次成功下载（需刷新页面后复测）。
 - X / Twitter 真实页面嗅探与下载（0.1.55 已装入本机，尚未在 Edge 里重载并复测面板条目与下载产物）；B 站真实页面的「视频+音频」合并结果。
 - 不同 Edge 版本下 `Wait-InstalledExtension` 的 ID 发现时序。
 - `app/utils/filename.test.ts` 依赖 FluxDown 引擎仓库的共享用例表，文件缺失时该组跳过（1 skip 即此项）。
@@ -215,7 +216,7 @@ git -C $clone push origin main
 
 ## 九、待办（按优先级）
 
-1. 真实环境回归：刷新百度分享页后验证 0.1.57 的 `/share/list` 文件列表、转存与直链下载（不再报 `errno 2`）；重载扩展后验证 X 视频资源面板只保留一条候选、默认档位是完整 MP4；继续覆盖夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
+1. 真实环境回归：刷新百度分享页后验证 0.1.58 的 `/share/list` 文件列表、转存与直链下载（不再报 `errno 2`）；重载扩展后验证 X 视频资源面板只保留一条候选、默认档位是完整 MP4；继续覆盖夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
 2. zcode 等「拦不住」的下载：抓 `webRequest` 与 `downloads` 事件，判断是权限、时机还是站点自身下载方式。
 3. 网盘登录体验：评估「记住登录」提示与登录后自动续提链的覆盖范围（不引入凭证存储）。
 4. 安装桥完全免手输：验证不同 Edge 版本下的 ID 发现，必要时改为读取 Preferences 兜底。

@@ -6916,7 +6916,13 @@ const $baidu = {
 			let share = await this.fluxdownShareContext();
 			// 每次带一个不重复的 _t：转存后同样的 URL 可能一直拿到缓存的旧列表，
 			// 15 秒核对就会永远等不到新文件，误报“保存后未出现在 /FluxDown 目录”。
-			const listFolder = () => base.get(config.$baidu.api.getFiles + "&dir=" + enc(folder) + "&access_token=" + enc(token) + "&_t=" + Date.now() + "-" + Math.random().toString(36).slice(2), { "User-Agent": config.$baidu.api.ua.downloadLink });
+			// 目录列表同样要按文本解析：/api/list 里的 fs_id 也是 19-20 位整数，
+			// 交给 JSON.parse 会截断末位，后面按 fs_id 取直链就会失败。
+			const listFolder = async () => {
+				const raw = await base.get(config.$baidu.api.getFiles + "&dir=" + enc(folder) + "&access_token=" + enc(token) + "&_t=" + Date.now() + "-" + Math.random().toString(36).slice(2), { "User-Agent": config.$baidu.api.ua.downloadLink }, 'text');
+				if (typeof raw !== 'string') return raw;
+				try { return this.fluxdownParseJson(raw); } catch { return null; }
+			};
 			const ensureFolder = async () => {
 				const current = await listFolder();
 				if (current?.errno === 0) return current;
@@ -7019,7 +7025,8 @@ const $baidu = {
 			const saved = normalized.map(item => ({ item, file: matchSaved(item) }));
 			if (saved.some(entry => !entry.file)) throw new Error("文件保存后未出现在 /FluxDown 目录");
 			const metaUrl = new URL("https://pan.baidu.com/rest/2.0/xpan/multimedia?method=filemetas&dlink=1");
-			metaUrl.searchParams.set("fsids", JSON.stringify(saved.map(entry => entry.file.fs_id)));
+			// fsids 同样是超长整数，必须原样字符串拼接，不能交给 JSON.stringify 走 Number。
+			metaUrl.searchParams.set("fsids", '[' + saved.map(entry => String(entry.file.fs_id)).join(',') + ']');
 			metaUrl.searchParams.set("access_token", token);
 			const meta = await base.get(metaUrl, { "User-Agent": config.$baidu.api.ua.downloadLink });
 			if (meta?.errno !== 0 || !Array.isArray(meta.list)) throw new Error("读取网盘直链失败：" + (meta?.errmsg || meta?.errno || "未知错误"));

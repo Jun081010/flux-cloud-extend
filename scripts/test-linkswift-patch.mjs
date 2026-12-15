@@ -88,6 +88,18 @@ function testPatchIdempotency() {
     1,
     "share list must be read from the official /share/list endpoint",
   );
+  // 自己的 /FluxDown 目录列表与 filemetas 同样返回超长 fs_id，也必须按字符串处理。
+  assert.equal(
+    count(patched, "metaUrl.searchParams.set(\"fsids\", '[' + saved.map(entry => String(entry.file.fs_id)).join(',') + ']');"),
+    1,
+    "filemetas fsids must be built from raw fs_id strings",
+  );
+  assert.equal(patched.includes('metaUrl.searchParams.set("fsids", JSON.stringify('), false, "filemetas fsids must not be built via JSON.stringify of numbers");
+  assert.equal(
+    count(patched, "try { return this.fluxdownParseJson(raw); } catch { return null; }"),
+    1,
+    "folder listing must be parsed with fs_id quoted to keep precision",
+  );
   assert.equal(count(patched, "url.searchParams.set('root', '1');"), 1, "top level share dir must use root=1");
   assert.equal(count(patched, 'if (base.isType(res.list) === "array") temp.glinks.push({ "id": item.fs_id'), 1, "large-file fallback must not cache res.list string in temp.glinks");
   assert.equal(patched.includes('else item.dlink = `获取下载地址失败：此文件超过直链获取限制'), true, "large-file fallback must keep an explicit Chinese reason");
