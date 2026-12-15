@@ -249,8 +249,10 @@ describe("handleCloudInject", () => {
       values: Record<string, unknown>;
       resources: { SwalLigt: string; SwalDark: string };
       expectedOrigin: string;
+      buildId: string;
     };
     assert.equal(boot.channelId, "a".repeat(32));
+    assert.equal(boot.buildId, "0.1.56", "boot must carry the LinkSwift build id");
     assert.deepEqual(boot.values, {
       setting_ui_theme: { color: "#123456" },
       setting_init: { code: "865746", license: "AGPL3", version: "1.1.4" },
@@ -279,6 +281,30 @@ describe("handleCloudInject", () => {
       assert.equal(executeScripts.length, 1, "rebind must not re-run BOOT_FILES");
       assert.equal(executeScripts[0].world, "MAIN");
       assert.ok(executeScripts[0].func, "rebind is passed as a MAIN-world function");
+    } finally {
+      browserMock.scripting.executeScript = original;
+    }
+  });
+
+  test("页面 LinkSwift 构建版本不一致时整包重装", async () => {
+    resetState();
+    const original = browserMock.scripting.executeScript;
+    let calls = 0;
+    browserMock.scripting.executeScript = async (call: ExecuteScriptCall) => {
+      executeScripts.push(call);
+      calls += 1;
+      // 第一次是换线探测：旧构建拒绝换线；之后才是 BOOT_FILES 注入。
+      return [{ result: calls === 1 ? false : undefined }];
+    };
+    try {
+      const result = await bridge.handleCloudInject("e".repeat(32), cloudSender());
+      assert.deepEqual(result, { ok: true });
+      assert.equal(executeScripts.length, 2, "stale build must re-run BOOT_FILES");
+      assert.deepEqual(executeScripts[1].files, [
+        "/cloud/linkswift-gm-shim.js",
+        "/cloud/baidu-page.js",
+        "/cloud/linkswift.bundle.js",
+      ]);
     } finally {
       browserMock.scripting.executeScript = original;
     }
