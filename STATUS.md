@@ -10,10 +10,10 @@
 | 项 | 值 |
 | --- | --- |
 | 发布版本 | 最新 Release 标签仍为 v0.1.51，按「小修改最新 Release」约定追加 0.1.56 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.56.zip`（58.1 MB）+ `.zip.sha256` |
-| 分享包 SHA256 | `d59bcae45e995122725617008176dd79820b2c88e85c0bc8a066faf3c54c6fd7` |
+| 分享包 SHA256 | `ea696ffc6c671ac677fb570cc4c0b0a3707b11e91d6e1cb95b0e4836182307a5` |
 | 扩展版本 | `app/package.json` = manifest = 0.1.56（Edge / Chrome 两套 MV3） |
 | 自动验证 | GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
-| 本地验证 | `bun run test:all` 853 项中 852 项通过、1 项跳过、0 失败；`bun run test:node` 41 项通过；`test:cloud`、`test:baidu`、`bun run typecheck` 通过。 |
+| 本地验证 | `bun run test` 853 项中 852 项通过、1 项跳过、0 失败；`bun run test:node` 42 项通过；`test:cloud`、`test:baidu`、`bun run typecheck` 通过。 |
 | 构建 | `build`（Chrome）、`build:edge`、Windows PowerShell 5.1 打包验证通过；提交 `2a2bb6a` 的 GitHub CI 与 CodeQL 均成功。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
@@ -44,7 +44,7 @@
 | 0.1.53 | 12-09 | 下载入口三重防护：拒绝不可下载候选、分片自动改投同页清单、分片无资源记录也拒绝直下；页面内联 JSON 补扫 m3u8（含 `\/`、`\u002F` 转义） |
 | 0.1.54 | 12-09 | 识别 X 的 DASH 初始化段（`/vid\|aud/<codec>/0/0/…mp4`，仅约 824 B 的 `moov` 头），不再把它当完整视频提交 |
 | 0.1.55 | 12-15 | X 同一视频的主清单与多条完整 MP4 收拢为一个候选，默认档位取最高清完整 MP4；清单保留为兜底 |
-| 0.1.56 | 12-15 | 百度分享转存补 `channel/web/app_id/clienttype` 与 `sign/timestamp`，errno 2 自动重取上下文重试一次；扩展更新后重建页面桥（`cloud.js` 补注入 + shim 换线）并给出中文「请刷新页面」提示；修复百度下载等待解析器时 `waitResolve` 一次都不检查的缺陷 |
+| 0.1.56 | 12-15 | 百度分享转存补 `channel/web/app_id/clienttype` 与 `sign/timestamp`，errno 2 自动重取上下文重试一次；扩展更新后重建页面桥（`cloud.js` 补注入 + shim 换线）并给出中文「请刷新页面」提示；换线带 `buildId`，旧构建拒绝换线走整包重装；修复百度下载等待解析器时 `waitResolve` 一次都不检查的缺陷 |
 
 ## 三、已完成能力
 
