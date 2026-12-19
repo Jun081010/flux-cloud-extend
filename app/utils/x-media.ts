@@ -6,6 +6,8 @@
  * 同名覆盖，也不依赖页面语言或登录态。
  */
 
+import { upgradeXImageUrl } from "./x-image";
+
 export interface XMediaInfo {
   kind: "video" | "image";
   id: string;
@@ -29,6 +31,235 @@ const X_VIDEO_ID_PATH = /\/(?:amplify_video|ext_tw_video|tweet_video)\/([A-Za-z0
  */
 const X_INIT_SEGMENT_PATH =
   /^\/(?:amplify_video|ext_tw_video|tweet_video)\/[^/]+\/(?:vid|aud)\/[^/]+\/0\/0(?:\/\d{2,5}x\d{2,5})?\/[^/]+\.mp4$/i;
+
+const MAX_X_EXTRACT_DEPTH = 20;
+const MAX_X_EXTRACT_NODES = 20_000;
+const MAX_X_EXTRACT_RESULTS = 500;
+const MAX_X_URL_LENGTH = 4_096;
+const MAX_X_TEXT_CHARS = 32 * 1024 * 1024;
+const X_TEXT_WINDOW_CHARS = 2 * 1024 * 1024;
+const X_TEXT_WINDOW_OVERLAP = 64 * 1024;
+const X_TEXT_URL_PATTERN =
+  /https?:\/\/(?:pbs|video)\.twimg\.com[^\s"'<>`\\]+/gi;
+const X_POST_IMAGE_PATH = /^\/media\/[^/]+\/?$/;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function resolveXUrl(raw: unknown, baseUrl?: string): URL | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_X_URL_LENGTH) {
+    return null;
+  }
+
+  let base: URL | undefined;
+  if (baseUrl) {
+    try {
+      base = new URL(baseUrl);
+    } catch {
+      base = undefined;
+    }
+  }
+
+  try {
+    return new URL(raw, base?.href);
+  } catch {
+    return null;
+  }
+}
+
+function isXPostImageUrl(url: URL): boolean {
+  return (
+    (url.protocol === "https:" || url.protocol === "http:") &&
+    url.hostname === X_IMAGE_HOST &&
+    X_POST_IMAGE_PATH.test(url.pathname)
+  );
+}
+
+function normalizeXPostImageUrl(url: URL): string | null {
+  if (!isXPostImageUrl(url)) return null;
+  const upgraded = upgradeXImageUrl(url.href);
+  try {
+    const normalized = new URL(upgraded);
+    return isXPostImageUrl(normalized) ? normalized.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectXMediaEntry(
+  entry: unknown,
+  baseUrl: string | undefined,
+  found: Set<string>,
+): void {
+  if (!isRecord(entry) || found.size >= MAX_X_EXTRACT_RESULTS) return;
+
+  const imageUrl = resolveXUrl(entry.media_url_https, baseUrl);
+  const normalizedImage = imageUrl && normalizeXPostImageUrl(imageUrl);
+  if (normalizedImage) found.add(normalizedImage);
+
+  const videoInfo = entry.video_info;
+  if (!isRecord(videoInfo) || !Array.isArray(videoInfo.variants)) return;
+  for (const variant of videoInfo.variants) {
+    if (found.size >= MAX_X_EXTRACT_RESULTS) return;
+    if (!isRecord(variant)) continue;
+    const videoUrl = resolveXUrl(variant.url, baseUrl);
+    if (videoUrl && isCompleteXMediaUrl(videoUrl.href)) {
+      found.add(videoUrl.href);
+    }
+  }
+}
+
+function collectXMediaContainer(
+  value: unknown,
+  baseUrl: string | undefined,
+  found: Set<string>,
+): void {
+  if (!isRecord(value) || !Array.isArray(value.media)) return;
+  for (const entry of value.media) {
+    if (found.size >= MAX_X_EXTRACT_RESULTS) return;
+    collectXMediaEntry(entry, baseUrl, found);
+  }
+}
+
+function decodeXTextEscapes(text: string): string {
+  return text.replace(
+    /\\(?:\/|u002[fF]|u0026|u003[dD]|u003[fF])/g,
+    (escape) => {
+      switch (escape) {
+        case "\\/":
+        case "\\u002F":
+        case "\\u002f":
+          return "/";
+        case "\\u0026":
+          return "&";
+        case "\\u003D":
+        case "\\u003d":
+          return "=";
+        case "\\u003F":
+        case "\\u003f":
+          return "?";
+        default:
+          return escape;
+      }
+    },
+  );
+}
+
+function collectXTextUrl(
+  raw: string,
+  baseUrl: string | undefined,
+  found: Set<string>,
+): void {
+  const url = resolveXUrl(raw, baseUrl);
+  if (!url) return;
+  if (url.hostname === X_IMAGE_HOST) {
+    const image = normalizeXPostImageUrl(url);
+    if (image) found.add(image);
+    return;
+  }
+  if (isCompleteXMediaUrl(url.href)) found.add(url.href);
+}
+
+export function extractXTimelineResources(
+  root: unknown,
+  baseUrl?: string,
+): string[] {
+  const found = new Set<string>();
+  const seen = new Set<object>();
+  let nodes = 0;
+
+  const visit = (value: unknown, depth: number): void => {
+    if (
+      found.size >= MAX_X_EXTRACT_RESULTS ||
+      nodes >= MAX_X_EXTRACT_NODES ||
+      depth > MAX_X_EXTRACT_DEPTH
+    ) {
+      return;
+    }
+    if (++nodes > MAX_X_EXTRACT_NODES) return;
+
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (
+          found.size >= MAX_X_EXTRACT_RESULTS ||
+          nodes >= MAX_X_EXTRACT_NODES
+        ) {
+          return;
+        }
+        visit(item, depth + 1);
+      }
+      return;
+    }
+
+    if (!isRecord(value)) return;
+    if (seen.has(value)) return;
+    seen.add(value);
+
+    collectXMediaContainer(value.extended_entities, baseUrl, found);
+    collectXMediaContainer(value.entities, baseUrl, found);
+
+    for (const key in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      if (
+        found.size >= MAX_X_EXTRACT_RESULTS ||
+        nodes >= MAX_X_EXTRACT_NODES
+      ) {
+        return;
+      }
+      visit(value[key], depth + 1);
+    }
+  };
+
+  try {
+    visit(root, 0);
+  } catch {
+    return Array.from(found);
+  }
+  return Array.from(found);
+}
+
+export function extractXTextResources(
+  text: string,
+  baseUrl?: string,
+): string[] {
+  if (typeof text !== "string" || text.length === 0) return [];
+
+  const found = new Set<string>();
+  const limit = Math.min(text.length, MAX_X_TEXT_CHARS);
+  for (
+    let start = 0;
+    start < limit && found.size < MAX_X_EXTRACT_RESULTS;
+    start += X_TEXT_WINDOW_CHARS - X_TEXT_WINDOW_OVERLAP
+  ) {
+    let window = text.slice(start, Math.min(limit, start + X_TEXT_WINDOW_CHARS));
+    if (window.length === X_TEXT_WINDOW_CHARS) {
+      const cut = Math.max(
+        window.lastIndexOf('"'),
+        window.lastIndexOf("'"),
+        window.lastIndexOf(" "),
+        window.lastIndexOf("\n"),
+        window.lastIndexOf("\t"),
+      );
+      if (cut > X_TEXT_WINDOW_CHARS / 2) {
+        window = window.slice(0, cut);
+      } else {
+        window = "";
+      }
+    }
+    if (!window) continue;
+
+    const decoded = decodeXTextEscapes(window);
+    const pattern = new RegExp(X_TEXT_URL_PATTERN.source, "gi");
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(decoded)) !== null) {
+      if (found.size >= MAX_X_EXTRACT_RESULTS) break;
+      collectXTextUrl(match[0], baseUrl, found);
+    }
+  }
+
+  return Array.from(found);
+}
 
 function normalizeImageExtension(format: string | null, pathExtension: string | undefined): string {
   const raw = (format || pathExtension || "jpg").toLowerCase();
@@ -173,6 +404,11 @@ export function isCompleteXMediaUrl(raw: string): boolean {
   }
   if (url.hostname !== X_VIDEO_HOST) return false;
   if (isXInitSegmentUrl(raw)) return false;
+  if (url.pathname.includes("/0/0/")) return false;
   if (/\.m4s$/i.test(url.pathname)) return false;
-  return /\/pl\/[^/]+\.m3u8$/i.test(url.pathname) || /\.mp4$/i.test(url.pathname);
+  return (
+    /\/pl\/[^/]+\.m3u8$/i.test(url.pathname) ||
+    /\.mp4$/i.test(url.pathname) ||
+    /\.mpd$/i.test(url.pathname)
+  );
 }

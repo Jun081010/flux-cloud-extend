@@ -29,6 +29,8 @@ mock.module("@/utils/download-dispatch", () => ({
   checkRemoteAvailable: async () => false,
   effectiveRemoteMode: async () => "off",
   isUnreachableFailure: () => false,
+  isDeliveryUncertainFailure: (response: { success: boolean; message?: string }) =>
+    response.message?.startsWith("native_delivery_uncertain") === true,
   sendBatchDownloadRequest: async () => ({ success: true, channel: "local" }),
   warmupNativeHost: () => {},
   sendDownloadRequest: async (request: DownloadRequest) => {
@@ -61,9 +63,10 @@ mock.module("@/utils/native-messaging", () => ({
 }));
 
 // 必须先 mock 再加载被测模块（与 host-page-scripts.test.ts 同一约定），故此处动态导入。
-const { sendToFluxDown } = await import("./sender");
+const { describeSendError, sendToFluxDown } = await import("./sender");
 const { requestRecordCache } = await import("./request-cache");
 const { recordCapturedRequest } = await import("./request-record");
+const { setLocale } = await import("@/utils/i18n");
 
 // 去重状态是模块级的（3s 窗口），每个用例用独立 URL 隔离。
 let seq = 0;
@@ -119,5 +122,15 @@ describe("sendToFluxDown 自动拦截去重接线", () => {
     await sendToFluxDown({ url, origin: "intercept", channel: "local" });
     await sendToFluxDown({ url, origin: "intercept", channel: "local" });
     expect(dispatched).toHaveLength(4);
+  });
+});
+
+describe("describeSendError", () => {
+  test("Native Messaging 送达不确定错误映射为可操作文案", () => {
+    setLocale("zh-CN");
+    expect(describeSendError("native_delivery_uncertain_port_disconnected")).toContain("下载桥已断开");
+    expect(describeSendError("native_delivery_uncertain_timeout")).toContain("下载桥响应超时");
+    expect(describeSendError("native_delivery_uncertain_app_not_running")).toContain("未确认 FluxDown 正在运行");
+    expect(describeSendError("port disconnected")).toContain("无法连接到 FluxDown 应用");
   });
 });

@@ -85,9 +85,27 @@ async function localAvailable(withRetry: boolean): Promise<boolean> {
 
 /** fallback 模式下本机结果是否应改投远程：本机不可达，或 Android Intent 承载不了该请求。 */
 function shouldTryRemote(response: ApiResponse): boolean {
+  if (isDeliveryUncertainFailure(response)) return false;
   return (
     isNmhUnreachable(response) ||
     (!response.success && response.message !== undefined && ANDROID_UNSUPPORTED_MESSAGES.has(response.message))
+  );
+}
+
+/**
+ * 请求可能已经送达 FluxDown，只是扩展没有收到确认。此时既不能自动重发，
+ * 也不能改投远程或浏览器，否则会产生重复下载。
+ */
+export function isDeliveryUncertainFailure(response: ApiResponse): boolean {
+  if (!response.success && response.message && nmh.isDeliveryUncertainMessage(response.message)) {
+    return true;
+  }
+  const data = response.data;
+  return (
+    data !== null &&
+    typeof data === "object" &&
+    "deliveryUncertain" in data &&
+    (data as { deliveryUncertain?: unknown }).deliveryUncertain === true
   );
 }
 
@@ -116,6 +134,7 @@ function isNmhUnreachable(response: ApiResponse): boolean {
  * 明确业务拒绝。上层据此决定回退前是否需要保守探活以防双下载。
  */
 export function isUnreachableFailure(response: ApiResponse): boolean {
+  if (isDeliveryUncertainFailure(response)) return false;
   return (
     isNmhUnreachable(response) ||
     (!response.success &&

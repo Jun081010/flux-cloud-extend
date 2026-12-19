@@ -6,6 +6,9 @@ import {
   xMediaBaseName,
   xMediaFilename,
   xVideoThumbMediaId,
+  extractXTextResources,
+  extractXTimelineResources,
+  isCompleteXMediaUrl,
 } from "./x-media";
 
 describe("X 媒体地址", () => {
@@ -103,5 +106,188 @@ describe("X 媒体地址", () => {
     expect(
       isXInitSegmentUrl("https://video.twimg.com.evil.test/amplify_video/1/vid/avc1/0/0/x.mp4"),
     ).toBe(false);
+  });
+
+  test("完整媒体地址接受 HLS 与 DASH 清单", () => {
+    expect(
+      isCompleteXMediaUrl("https://video.twimg.com/ext_tw_video/1/pl/main.m3u8?tag=1"),
+    ).toBe(true);
+    expect(
+      isCompleteXMediaUrl("https://video.twimg.com/ext_tw_video/1/pl/main.mpd?tag=1"),
+    ).toBe(true);
+    expect(
+      isCompleteXMediaUrl("https://video.twimg.com/ext_tw_video/1/manifest.m3u8"),
+    ).toBe(false);
+  });
+});
+
+describe("extractXTimelineResources", () => {
+  test("从真实时间线结构提取帖子媒体并排除头像、分片和初始化段", () => {
+    const timeline = {
+      data: {
+        threaded_conversation_with_injections_v2: {
+          instructions: [
+            {
+              type: "TimelineAddEntries",
+              entries: [
+                {
+                  content: {
+                    entryType: "TimelineTimelineItem",
+                    itemContent: {
+                      itemType: "TimelineTweet",
+                      tweet_results: {
+                        result: {
+                          legacy: {
+                            extended_entities: {
+                              media: [
+                                {
+                                  media_url_https:
+                                    "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=small",
+                                  video_info: {
+                                    variants: [
+                                      {
+                                        content_type: "application/x-mpegURL",
+                                        url:
+                                          "https://video.twimg.com/amplify_video/123/pl/main.m3u8?tag=1",
+                                      },
+                                      {
+                                        content_type: "video/mp4",
+                                        url:
+                                          "https://video.twimg.com/amplify_video/123/vid/avc1/832000/720x1280/full.mp4",
+                                      },
+                                      {
+                                        content_type: "application/dash+xml",
+                                        url:
+                                          "https://video.twimg.com/amplify_video/123/pl/main.mpd?tag=1",
+                                      },
+                                      {
+                                        content_type: "video/mp4",
+                                        url:
+                                          "https://video.twimg.com/amplify_video/123/vid/avc1/0/0/720x1280/init.mp4",
+                                      },
+                                      {
+                                        content_type: "video/mp4",
+                                        url:
+                                          "https://video.twimg.com/amplify_video/123/vid/avc1/0/3000/720x1280/segment.m4s",
+                                      },
+                                    ],
+                                  },
+                                },
+                              ],
+                            },
+                            entities: {
+                              media: [
+                                {
+                                  media_url_https:
+                                    "https://pbs.twimg.com/profile_images/1/avatar?name=small",
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    expect(extractXTimelineResources(timeline)).toEqual([
+      "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+      "https://video.twimg.com/amplify_video/123/pl/main.m3u8?tag=1",
+      "https://video.twimg.com/amplify_video/123/vid/avc1/832000/720x1280/full.mp4",
+      "https://video.twimg.com/amplify_video/123/pl/main.mpd?tag=1",
+    ]);
+  });
+
+  test("同一图片的缩略图与原图只返回一次 orig", () => {
+    const mediaUrl = "https://pbs.twimg.com/media/AbC?format=jpg&name=small";
+    const root = {
+      entries: [
+        { legacy: { extended_entities: { media: [{ media_url_https: mediaUrl }] } } },
+        { legacy: { extended_entities: { media: [{ media_url_https: mediaUrl.replace("small", "orig") }] } } },
+        { legacy: { entities: { media: [{ media_url_https: mediaUrl }] } } },
+      ],
+    };
+
+    expect(extractXTimelineResources(root)).toEqual([
+      "https://pbs.twimg.com/media/AbC?format=jpg&name=orig",
+    ]);
+  });
+
+  test("只接受 X CDN 的帖子图片，忽略相对地址与非 X 站点", () => {
+    expect(
+      extractXTimelineResources(
+        {
+          extended_entities: {
+            media: [
+              { media_url_https: "/media/relative?format=jpg&name=small" },
+              { media_url_https: "https://cdn.example.com/media/AbC?format=jpg&name=small" },
+              { video_info: { variants: [{ url: "https://cdn.example.com/video/full.mp4" }] } },
+            ],
+          },
+        },
+        "https://x.com/i/api/graphql/timeline",
+      ),
+    ).toEqual([]);
+  });
+
+  test("结构化遍历有节点预算，超大输入不会继续下钻", () => {
+    const root = {
+      entries: Array.from({ length: 21_000 }, () => ({ text: "x" })),
+      late: {
+        extended_entities: { media: [{ media_url_https: "https://pbs.twimg.com/media/late?format=jpg" }] },
+      },
+    };
+
+    expect(extractXTimelineResources(root)).toEqual([]);
+  });
+});
+
+describe("extractXTextResources", () => {
+  test("从转义且截断的内联 JSON 提取原图与完整视频清单", () => {
+    const payload = {
+      media: [
+        {
+          media_url_https: "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=small",
+          video_info: {
+            variants: [
+              { url: "https://video.twimg.com/amplify_video/123/pl/main.m3u8?tag=1" },
+              { url: "https://video.twimg.com/amplify_video/123/pl/main.mpd?tag=1" },
+            ],
+          },
+        },
+      ],
+    };
+    const text =
+      JSON.stringify(payload)
+        .replaceAll("/", "\\/")
+        .replaceAll("&", "\\u0026")
+        .replaceAll("=", "\\u003D")
+        .replaceAll("?", "\\u003F")
+        .slice(0, -1) + ',"truncated":';
+
+    expect(extractXTextResources(text, "https://x.com/home")).toEqual([
+      "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+      "https://video.twimg.com/amplify_video/123/pl/main.m3u8?tag=1",
+      "https://video.twimg.com/amplify_video/123/pl/main.mpd?tag=1",
+    ]);
+  });
+
+  test("文本扫描同样排除头像、初始化段、分片与非 X CDN", () => {
+    const text = [
+      "https://pbs.twimg.com/profile_images/1/avatar?name=small",
+      "https://video.twimg.com/amplify_video/123/vid/avc1/0/0/720x1280/init.mp4",
+      "https://video.twimg.com/amplify_video/123/vid/avc1/0/3000/720x1280/segment.m4s",
+      "https://video.twimg.com.evil.test/amplify_video/123/pl/main.m3u8",
+      "https://cdn.example.com/media/AbC?format=jpg&name=small",
+      "/media/relative?format=jpg&name=small",
+    ].join(" ");
+
+    expect(extractXTextResources(text, "https://x.com/home")).toEqual([]);
   });
 });

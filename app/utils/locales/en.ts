@@ -193,6 +193,12 @@ const en: Record<MessageKey, string> = {
   "notify.appUnavailable": "FluxDown app not detected",
   "notify.appUnavailableDetail":
     "Temporarily using the browser's built-in download. Make sure the FluxDown desktop app is running; interception will resume automatically.",
+  "notify.nativeDeliveryUncertainPortDisconnected":
+    "The download bridge disconnected, so delivery is uncertain. To avoid duplicate tasks, this request was not resent automatically; check the task list and retry manually.",
+  "notify.nativeDeliveryUncertainTimeout":
+    "The download bridge timed out, so delivery is uncertain. To avoid duplicate tasks, this request was not resent automatically; check the task list and retry manually.",
+  "notify.nativeDeliveryUncertainAppNotRunning":
+    "FluxDown was not confirmed to be running, so delivery is uncertain. To avoid duplicate tasks, this request was not resent automatically; start the app, check the task list, and retry manually.",
 
   // Resource sniffer & panel
   "sniffer.title": "Resource Sniffer",

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { upgradeXImageUrl } from "./x-image";
+import { extractXTextResources } from "./x-media";
 
 describe("upgradeXImageUrl", () => {
   test("X 媒体图片按 orig 取原图，保留 format", () => {
@@ -32,5 +33,16 @@ describe("upgradeXImageUrl", () => {
     const other = "https://cdn.example.com/media/a.jpg?name=small";
     expect(upgradeXImageUrl(other)).toBe(other);
     expect(upgradeXImageUrl("not a url")).toBe("not a url");
+  });
+
+  test("图片 URL 提取始终升级到 orig，不保留缩略图", () => {
+    expect(
+      extractXTextResources(
+        "https://pbs.twimg.com/media/AbC?format=jpg&name=900x900 https://pbs.twimg.com/media/AbC?name=small",
+      ),
+    ).toEqual(["https://pbs.twimg.com/media/AbC?format=jpg&name=orig"]);
+    expect(
+      extractXTextResources("https://pbs.twimg.com/media/AbC?format=jpg&name=orig"),
+    ).toEqual(["https://pbs.twimg.com/media/AbC?format=jpg&name=orig"]);
   });
 });

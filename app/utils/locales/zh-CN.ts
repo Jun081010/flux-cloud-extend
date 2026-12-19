@@ -182,6 +182,12 @@ const zhCN = {
   "notify.appUnavailable": "未检测到 FluxDown 应用",
   "notify.appUnavailableDetail":
     "已暂时改用浏览器自带下载。请确认 FluxDown 桌面端已启动，稍后将自动恢复接管。",
+  "notify.nativeDeliveryUncertainPortDisconnected":
+    "下载桥已断开，任务是否送达无法确认。为避免重复任务，本次未自动重发；请检查任务列表后手动重试。",
+  "notify.nativeDeliveryUncertainTimeout":
+    "下载桥响应超时，任务是否送达无法确认。为避免重复任务，本次未自动重发；请检查任务列表后手动重试。",
+  "notify.nativeDeliveryUncertainAppNotRunning":
+    "未确认 FluxDown 正在运行，任务是否送达无法确认。为避免重复任务，本次未自动重发；请启动应用并检查任务列表后手动重试。",
 
   // Resource sniffer & panel
   "sniffer.title": "资源嗅探",

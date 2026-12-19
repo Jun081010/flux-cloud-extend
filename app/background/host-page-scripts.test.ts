@@ -21,6 +21,7 @@ mock.module("@/utils/download-dispatch", () => ({
   checkRemoteAvailable: async () => false,
   effectiveRemoteMode: async () => "off",
   isUnreachableFailure: () => false,
+  isDeliveryUncertainFailure: () => false,
   sendBatchDownloadRequest: async () => ({ success: true }),
   sendDownloadRequest: async () => ({ success: true }),
   warmupNativeHost: () => {},

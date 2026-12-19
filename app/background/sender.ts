@@ -4,7 +4,13 @@
 import { browser } from "wxt/browser";
 import type { Browser } from "wxt/browser";
 import { profileFor } from "@/utils/site-profiles";
-import { sendBatchDownloadRequest, sendDownloadRequest, warmupNativeHost, isUnreachableFailure } from "@/utils/download-dispatch";
+import {
+  sendBatchDownloadRequest,
+  sendDownloadRequest,
+  warmupNativeHost,
+  isUnreachableFailure,
+  isDeliveryUncertainFailure,
+} from "@/utils/download-dispatch";
 import type { DownloadRequest } from "@/utils/native-messaging";
 import { extractCleanFilename } from "@/utils/filename";
 import { t } from "@/utils/i18n";
@@ -113,6 +119,8 @@ const rejectedSends = new Map<
   string,
   { message?: string; notified: boolean }
 >();
+// 请求可能已送达 App 但没收到确认：只通知，绝不自动回退浏览器或远程。
+const uncertainSends = new Map<string, { message?: string; notified: boolean }>();
 const REJECT_NOTIFY_INTERVAL_MS = 30_000;
 let _lastRejectNotifyAt = 0;
 
@@ -229,6 +237,7 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
   };
 
   rejectedSends.delete(url);
+  uncertainSends.delete(url);
   failedPostRecords.delete(url);
   const response = await sendDownloadRequest(request, channel);
   // NMH 返回 success 可能只是"已接受"而未实际建任务（FluxDown 引擎 IPC bug）。
@@ -275,7 +284,10 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
   if (notifyOk) {
     notify(t("notify.sendFailed"), describeSendError(response.message));
   }
-  if (!isUnreachableFailure(response)) {
+  if (isDeliveryUncertainFailure(response)) {
+    if (uncertainSends.size >= 64) uncertainSends.clear();
+    uncertainSends.set(url, { message: response.message, notified: notifyOk });
+  } else if (!isUnreachableFailure(response)) {
     if (rejectedSends.size >= 64) rejectedSends.clear();
     rejectedSends.set(url, { message: response.message, notified: notifyOk });
   }
@@ -292,6 +304,12 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
  * 其余（NMH 超时/端口断开/服务端业务错误）原样带入通用连接失败模板。
  */
 export function describeSendError(message?: string): string {
+  if (message === "native_delivery_uncertain_port_disconnected")
+    return t("notify.nativeDeliveryUncertainPortDisconnected");
+  if (message === "native_delivery_uncertain_timeout")
+    return t("notify.nativeDeliveryUncertainTimeout");
+  if (message === "native_delivery_uncertain_app_not_running")
+    return t("notify.nativeDeliveryUncertainAppNotRunning");
   if (message === "remote_auth_failed") return t("remote.testAuthFailed");
   if (message === "remote_not_configured")
     return t("remote.testNotConfigured");
@@ -429,6 +447,19 @@ export async function fallbackAfterSendFailure(
   silent = false,
   channel?: SendChannel,
 ): Promise<void> {
+  const uncertain = uncertainSends.get(url);
+  uncertainSends.delete(url);
+  if (uncertain) {
+    if (!uncertain.notified) {
+      notify(t("notify.sendFailed"), describeSendError(uncertain.message));
+    }
+    logWarn(
+      "[FluxDown] Delivery is uncertain — skipping browser/remote fallback to avoid duplicate download:",
+      uncertain.message,
+      url,
+    );
+    return;
+  }
   const rejection = rejectedSends.get(url);
   rejectedSends.delete(url);
   // 显式通道（用户手动选「本机 / 远程」）：失败只通知，不探活、不熔断、不回退浏览器下载。

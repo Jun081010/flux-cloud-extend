@@ -53,6 +53,23 @@ const PING_TIMEOUT_MS = 4000;
 // 轮询下一轮自然重试），短超时避免 App 无响应时长时间阻塞 UI 刷新。
 const TASKS_POLL_TIMEOUT_MS = 3000;
 
+export type NativeDeliveryUncertainCode =
+  | "native_delivery_uncertain_port_disconnected"
+  | "native_delivery_uncertain_timeout"
+  | "native_delivery_uncertain_app_not_running";
+
+const IDEMPOTENT_ACTIONS = new Set(["ping", "task_op", "open_file", "reveal_file"]);
+const DELIVERY_UNCERTAIN_MESSAGES: ReadonlySet<string> = new Set<NativeDeliveryUncertainCode>([
+  "native_delivery_uncertain_port_disconnected",
+  "native_delivery_uncertain_timeout",
+  "native_delivery_uncertain_app_not_running",
+]);
+
+/** 下载请求可能已送达 FluxDown，但扩展没收到确认。调用方不得自动重发或回退。 */
+export function isDeliveryUncertainMessage(message?: string): boolean {
+  return message !== undefined && DELIVERY_UNCERTAIN_MESSAGES.has(message);
+}
+
 // ──────────────────────────────────────────────────────────────
 // 类型定义
 // ──────────────────────────────────────────────────────────────
@@ -211,6 +228,8 @@ async function sendWithRetry(
   const result = await sendMessage(action, payload, timeoutMs);
   if (result.success) return result;
 
+  const nonIdempotent = !IDEMPOTENT_ACTIONS.has(action);
+
   // Retry once on transient failures (gets a fresh NMH process that auto-launches App)
   const retryable =
     result.message === "port disconnected" ||
@@ -221,34 +240,42 @@ async function sendWithRetry(
   if (!retryable) return result;
   recordConnectionDiagnostic({ event: "native.retry", action, detail: result.message });
 
+  // ping 本身没有副作用：直接换新连接再试一次，不再额外插入一次探活往返。
+  if (action === "ping") {
+    disconnectPort();
+    return sendMessage("ping", {}, PING_TIMEOUT_MS);
+  }
+
+  // A successful ping only proves that the app is alive now. It cannot prove
+  // that an earlier download request reached the app, so non-idempotent
+  // requests must not be reported as delivered or silently resent.
+  if (nonIdempotent && result.message !== "postMessage failed") {
+    const deliveryUncertainMessage: NativeDeliveryUncertainCode =
+      result.message === "port disconnected"
+        ? "native_delivery_uncertain_port_disconnected"
+        : result.message === "timeout"
+          ? "native_delivery_uncertain_timeout"
+          : "native_delivery_uncertain_app_not_running";
+    console.warn(
+      `[FluxDown NMH] ${result.message} while sending "${action}"; delivery is uncertain, skipping retry`,
+    );
+    return {
+      success: false,
+      message: deliveryUncertainMessage,
+      data: { deliveryUncertain: true, originalMessage: result.message },
+    };
+  }
+
   disconnectPort();
 
-  // 「消息可能已送达但响应丢失」的失败类先 ping 探活，App 在线即判定已送达、
-  // 不重发——盲重发会让 App 重复建任务（批量场景下放大为整块重复）：
-  //   • "port disconnected"：NMH 可能在转发给 App 后才断开；
-  //   • "timeout"：postMessage 已成功（消息已进内核缓冲），NMH 大概率已转发，
-  //     只是 App 处理慢（批量建任务/冷启动）或响应丢失；
-  //   • "app_not_running"：NMH 对「管道读失败」（写已成功 = 消息已送达 App）
-  //     与「压根没连上」回的是同一文案，无法区分——按已送达保守处理，与
-  //     NMH 层「读失败不重发,防重复任务」的架构不变式一致。
-  // "postMessage failed" 不在此列：消息未进内核，重发安全。
-  const maybeDelivered =
-    result.message === "port disconnected" ||
-    result.message === "timeout" ||
-    result.message === "app_not_running";
-  if (maybeDelivered && action !== "ping") {
-    const pingResult = await sendMessage("ping", {}, timeoutMs);
-    if (pingResult.success) {
-      console.log(
-        `[FluxDown NMH] App alive after "${result.message}" — message likely delivered, skipping retry`,
-      );
-      return {
-        success: true,
-        message: "delivered (reconnected after transient failure)",
-      };
+  // Idempotent operations can be retried. "postMessage failed" is safe for all
+  // actions because the browser rejected the write before the message left.
+  if (result.message === "port disconnected" || result.message === "timeout" || result.message === "app_not_running") {
+    const pingResult = await sendMessage("ping", {}, PING_TIMEOUT_MS);
+    if (!pingResult.success) {
+      // Ping failed, so the app is not currently reachable; use a fresh port.
+      disconnectPort();
     }
-    // ping 也失败（App 确实不在）→ 消息未被处理，重发安全
-    disconnectPort();
   }
 
   return sendMessage(action, payload, timeoutMs);

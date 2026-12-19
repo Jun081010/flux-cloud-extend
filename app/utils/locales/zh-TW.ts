@@ -184,6 +184,12 @@ const zhTW = {
   "notify.appUnavailable": "未偵測到 FluxDown 應用程式",
   "notify.appUnavailableDetail":
     "已暫時改用瀏覽器內建下載。請確認 FluxDown 桌面應用程式已啟動，稍後將自動恢復接管。",
+  "notify.nativeDeliveryUncertainPortDisconnected":
+    "下載橋已中斷，任務是否送達無法確認。為避免重複任務，本次未自動重發；請檢查任務列表後手動重試。",
+  "notify.nativeDeliveryUncertainTimeout":
+    "下載橋回應逾時，任務是否送達無法確認。為避免重複任務，本次未自動重發；請檢查任務列表後手動重試。",
+  "notify.nativeDeliveryUncertainAppNotRunning":
+    "未確認 FluxDown 正在執行，任務是否送達無法確認。為避免重複任務，本次未自動重發；請啟動應用程式並檢查任務列表後手動重試。",
 
   // Resource sniffer & panel
   "sniffer.title": "資源嗅探",

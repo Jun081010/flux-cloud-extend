@@ -45,6 +45,9 @@ import { isPageChange } from "@/utils/page-nav";
 import { normalizeHlsPlaylist } from "@/utils/hls-playlist";
 import type { ResourceMessagePayload } from "@/utils/resource-types";
 import { normalizeSniffMaxResources } from "@/utils/sniff-limit";
+import { extractXTextResources, extractXTimelineResources } from "@/utils/x-media";
+import { isXInitSegmentUrl } from "@/utils/x-media";
+import { upgradeXImageUrl } from "@/utils/x-image";
 
 const REPORT_BATCH_MS = 200;
 const MUTATION_FLUSH_DELAY_MS = 200;
@@ -55,6 +58,7 @@ const PERFORMANCE_POLL_MS = 3000;
 const SHADOW_POLL_MS = 4000;
 /** 播放清单文件名（HLS / DASH）；不看 initiatorType，fetch/XHR 拉取的也要收。 */
 const MANIFEST_NAME = /\.(?:m3u8|mpd)(?:[?#]|$)/i;
+const X_SITE_HOST = /(^|\.)(?:x|twitter)\.com$/i;
 /** 等钩子握手应答的时间；超时视为协议 0 的旧钩子（不应答但事件照常）。 */
 const HOOKS_HELLO_TIMEOUT_MS = 1000;
 
@@ -169,9 +173,12 @@ export default defineContentScript({
 
     // ===== 资源上报（合批 + 单页上限） =====
     const reportedUrls = new Set<string>();
-    let reportedCount = 0;
+    let reportedDomCount = 0;
+    let reportedApiCount = 0;
     /** 上限随配置变化：调高后 applyConfig → refreshSniffState 重新扫描并接上观察。 */
-    const capReached = (): boolean => reportedCount >= resourceLimit();
+    const domCapReached = (): boolean => reportedDomCount >= resourceLimit();
+    const apiResourceLimit = (): number => Math.max(resourceLimit() * 4, 2000);
+    const apiCapReached = (): boolean => reportedApiCount >= apiResourceLimit();
     let queue: ResourceMessagePayload[] = [];
     let flushTimer: number | undefined;
 
@@ -185,23 +192,33 @@ export default defineContentScript({
 
     function reportResources(list: ResourceMessagePayload[]): void {
       if (!sniffActive()) return;
-      for (const r of list) {
-        // 上限只计 DOM 来源；fetch/XHR 嗅探到的媒体不应被首屏 a[href] 挤掉
-        const fromHook = r.detectedBy === "fetch-intercept" || r.detectedBy === "xhr-intercept";
-        if (!fromHook && capReached()) continue;
+      for (const item of list) {
+        if (
+          /^https?:\/\/video\.twimg\.com\//i.test(item.url) &&
+          (/\.m4s(?:[?#]|$)/i.test(item.url) || isXInitSegmentUrl(item.url))
+        ) {
+          continue;
+        }
+        // DOM 与 API/内联/清单使用独立配额，任一触顶都不能阻断另一条发现链路。
+        const fromDom = item.detectedBy === "dom-scan" || item.detectedBy === "mutation-observer";
+        if (fromDom && domCapReached()) continue;
+        if (!fromDom && apiCapReached()) continue;
+        const r = item.type === "image" ? { ...item, url: upgradeXImageUrl(item.url) } : item;
         if (reportedUrls.has(r.url)) continue;
         reportedUrls.add(r.url);
         // 整体清空防 SPA 长时间运行内存增长；background 有基于 dedupeKey 的去重兜底。
         // 阈值须高于上限，否则清空后重扫到的同一批链接会被重复计数、提前触顶。
-        if (reportedUrls.size > Math.max(500, resourceLimit() * 2)) reportedUrls.clear();
+        if (reportedUrls.size > Math.max(1000, resourceLimit() * 4, apiResourceLimit() * 2)) {
+          reportedUrls.clear();
+        }
         r.pageUrl ||= location.href;
         queue.push(r);
-        if (!fromHook) reportedCount++;
+        if (fromDom) reportedDomCount++;
+        else reportedApiCount++;
       }
       if (queue.length > 0 && flushTimer === undefined) {
         flushTimer = window.setTimeout(flushReports, REPORT_BATCH_MS);
       }
-      if (capReached()) domSniff.disconnect();
     }
 
     // ===== DOM 嗅探（扫描 + MutationObserver + dom 规则 + 内嵌 DASH） =====
@@ -223,10 +240,15 @@ export default defineContentScript({
       let perfTimer: number | undefined;
 
       const observer = new MutationObserver((mutations) => {
-        if (capReached()) return;
+        if (!sniffActive()) return;
         for (const m of mutations) {
           for (const node of m.addedNodes) if (node.nodeType === 1) pendingAdded.add(node as Element);
-          if (m.type === "attributes" && m.target.nodeType === 1 && isMediaishElement(m.target as Element)) {
+          if (
+            !domCapReached() &&
+            m.type === "attributes" &&
+            m.target.nodeType === 1 &&
+            isMediaishElement(m.target as Element)
+          ) {
             pendingAttr.add(m.target as Element);
           }
         }
@@ -253,26 +275,31 @@ export default defineContentScript({
 
       function flush(): void {
         handle = undefined;
-        if (capReached() || !sniffActive()) {
+        if (!sniffActive()) {
           pendingAdded.clear();
           pendingAttr.clear();
           return;
         }
+        const domCapped = domCapReached();
         const found: ResourceMessagePayload[] = [];
         let scriptAdded = false;
         for (const node of pendingAdded) {
           if (node.tagName === "SCRIPT") scriptAdded = true;
-          found.push(...checkElement(node, "mutation-observer", scanCtx));
-          for (const child of node.querySelectorAll(SCAN_SELECTOR)) {
-            found.push(...checkElement(child, "mutation-observer", scanCtx));
+          if (!domCapped) {
+            found.push(...checkElement(node, "mutation-observer", scanCtx));
+            for (const child of node.querySelectorAll(SCAN_SELECTOR)) {
+              found.push(...checkElement(child, "mutation-observer", scanCtx));
+            }
           }
         }
         pendingAdded.clear();
-        for (const target of pendingAttr) found.push(...checkElement(target, "mutation-observer", scanCtx));
+        if (!domCapped) {
+          for (const target of pendingAttr) found.push(...checkElement(target, "mutation-observer", scanCtx));
+        }
         pendingAttr.clear();
         if (scriptAdded) scheduleInlineDash();
         if (found.length > 0) reportResources(found);
-        scheduleDomRules();
+        if (!domCapped) scheduleDomRules();
       }
 
       /** 补扫内嵌 JSON 状态中的 DASH：赶不上请求时仍可得到候选。 */
@@ -322,7 +349,8 @@ export default defineContentScript({
         if (!sniffActive()) return;
         const found: ResourceMessagePayload[] = [];
         const seen = new Set<string>();
-        const batchLimit = Math.max(120, Math.min(resourceLimit(), 2000));
+        const batchLimit = Math.max(120, Math.min(apiResourceLimit(), 5000));
+        const xSite = X_SITE_HOST.test(location.hostname);
         for (const script of document.scripts) {
           // 外链 bundle 体量大且噪声多，只扫内联脚本 / JSON 状态。
           if (script.src) continue;
@@ -337,7 +365,15 @@ export default defineContentScript({
           if (inlineScriptSignatures.get(script) === signature) continue;
           let urls: string[];
           try {
-            urls = scanInlineScriptUrls(text, script.type || "", location.href, classify);
+            const xUrls = xSite ? extractXTextResources(text, location.href) : [];
+            if (xSite && text.length <= 4 * 1024 * 1024) {
+              try {
+                xUrls.push(...extractXTimelineResources(JSON.parse(text), location.href));
+              } catch {
+                /* 内联脚本不是纯 JSON，文本提取已经覆盖 */
+              }
+            }
+            urls = [...xUrls, ...scanInlineScriptUrls(text, script.type || "", location.href, classify)];
           } catch {
             continue;
           }
@@ -389,7 +425,7 @@ export default defineContentScript({
       }
 
       function connect(): void {
-        if (observing || capReached()) return;
+        if (observing) return;
         observing = true;
         observer.observe(document.documentElement, MUTATION_OBSERVER_OPTIONS);
         if (shadowTimer === undefined) {
@@ -403,7 +439,7 @@ export default defineContentScript({
 
       /** 懒加载 / srcset 图片在 load / loadedmetadata 之后才能读到 currentSrc，补报一次。 */
       function onResourceLoad(event: Event): void {
-        if (!sniffActive() || capReached()) return;
+        if (!sniffActive() || domCapReached()) return;
         const el = event.target;
         if (!(el instanceof Element)) return;
         const tag = el.tagName.toLowerCase();
@@ -440,7 +476,7 @@ export default defineContentScript({
           if (!type) continue;
           if (type === "image" && !sniffImages()) continue;
           if (!/^https?:/i.test(entry.name)) continue;
-          found.push({ url: entry.name, type, detectedBy: "dom-scan" });
+          found.push({ url: entry.name, type, detectedBy: "api-scan" });
         }
         if (found.length > 0) reportResources(found);
       }
@@ -450,7 +486,7 @@ export default defineContentScript({
        * 被误记成扩展错误），改由内容脚本低频遍历已有 shadow root 补扫图片 / 视频 / 文件。
        */
       function scanShadowDomResources(): void {
-        if (!sniffActive() || capReached()) return;
+        if (!sniffActive() || domCapReached()) return;
         const found = scanShadowResources(document, SCAN_SELECTOR, scanCtx, browser.dom);
         if (found.length > 0) reportResources(found);
       }
@@ -510,7 +546,8 @@ export default defineContentScript({
         },
         /** SPA 路由切换：重置单页计数，必要时重新连接观察（新页面重新计数）。 */
         resetForNavigation(): void {
-          reportedCount = 0;
+          reportedDomCount = 0;
+          reportedApiCount = 0;
           seenDomHits.clear();
           inlineDashSignature = "";
           inlineScriptSignatures = new WeakMap<HTMLScriptElement, string>();

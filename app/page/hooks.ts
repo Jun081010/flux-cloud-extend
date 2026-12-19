@@ -31,6 +31,7 @@ import {
 } from "@/utils/media-sniff";
 import { parseHlsPlaylist } from "@/utils/hls-playlist";
 import { isStreamingUrl } from "@/utils/resource-types";
+import { extractXTextResources, extractXTimelineResources } from "@/utils/x-media";
 import {
   EV_CONFIG,
   EV_MEDIA,
@@ -312,11 +313,15 @@ export function start(): void {
         try {
           const obj: unknown = JSON.parse(text);
           emitManifest(parseDashJson(obj, url), url);
+          for (const resourceUrl of extractXTimelineResources(obj, url)) notify("json", resourceUrl);
           for (const resourceUrl of scanForSniffUrls(obj, url, classify)) notify("json", resourceUrl);
+          for (const resourceUrl of extractXTextResources(text, url)) notify("json", resourceUrl);
+          for (const resourceUrl of scanTextForSniffUrls(text, url, classify)) notify("json", resourceUrl);
           return;
         } catch {
           /* JSON 被读体预算截断或站点返回伪 JSON，改走文本级 URL 提取 */
         }
+        for (const resourceUrl of extractXTextResources(text, url)) notify("json", resourceUrl);
         for (const resourceUrl of scanTextForSniffUrls(text, url, classify)) notify("json", resourceUrl);
       }
     } catch {
@@ -778,6 +783,7 @@ export function start(): void {
           sniffTextForMedia(this.responseText, responseUrl, ct, "xhr");
         } else if (rt === "json" && this.response && typeof this.response === "object") {
           emitManifest(parseDashJson(this.response, responseUrl), responseUrl);
+          for (const resourceUrl of extractXTimelineResources(this.response, responseUrl)) notify("json", resourceUrl);
           for (const resourceUrl of scanForSniffUrls(this.response, responseUrl, classify)) notify("json", resourceUrl);
         } else if (rt === "arraybuffer" && this.response instanceof ArrayBuffer) {
           const prefix = new Uint8Array(this.response).subarray(0, 512);
