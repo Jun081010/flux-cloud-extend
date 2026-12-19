@@ -1,6 +1,6 @@
 # 项目状态（FluxDown 云盘下载拦截扩展）
 
-最后更新：2026-12-19 · 对应版本 **0.1.63** · 仓库 https://github.com/Jun081010/flux-cloud-extend
+最后更新：2026-12-19 · 对应版本 **0.1.64** · 仓库 https://github.com/Jun081010/flux-cloud-extend
 
 这份文件是交接用的「现在到哪了」：已完成的能力、已知缺陷、架构关键点、取证方式、待办。
 设计与契约细节见 `PROJECT.md`，使用者文档见 `README.md`。
@@ -9,12 +9,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | 最新 Release 标签仍为 v0.1.51，已按「小修改最新 Release」约定追加 0.1.63 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.63.zip`（58.2 MB）+ `.zip.sha256`，GitHub digest 与本地一致 |
-| 分享包 SHA256 | `00c88cff40a01e81a886be6632e5577edd6b24cf61bef48dfead62dccad437e3` |
-| 扩展版本 | `app/package.json` = manifest = 0.1.63（Edge / Chrome 两套 MV3） |
-| 自动验证 | 提交 `4026a40` 的 CI 与 CodeQL 均 success；GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
-| 本地验证 | `bun run test` 911 项通过、1 项跳过、0 失败；`bun run test:node` 65 项通过；`bun run typecheck` 通过。 |
-| 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.63；分享包 0.1.63 打包并校验通过；本机 Edge 目录已覆盖为 0.1.63（需在 `edge://extensions/` 重载扩展并刷新页面）；真实页面复测尚未完成。 |
+| 发布版本 | 最新 Release 标签仍为 v0.1.51，已按「小修改最新 Release」约定追加 0.1.64 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.64.zip`（58.2 MB）+ `.zip.sha256`，GitHub digest 与本地一致 |
+| 分享包 SHA256 | `ed4edd1b74ef6baec1e7f528b256a5a659380280995d287febf77f27e2f80969` |
+| 扩展版本 | `app/package.json` = manifest = 0.1.64（Edge / Chrome 两套 MV3） |
+| 自动验证 | 提交 `01d1ead` 的 CI / CodeQL 状态待复核；GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
+| 本地验证 | `bun run test:all` Bun 912 项通过、1 项跳过、0 失败；Node 65 项通过；`bun run typecheck` 通过；百度页面桥测试通过。 |
+| 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.64；分享包 0.1.64 打包并校验通过；本机 Edge 目录已覆盖为 0.1.64（需在 `edge://extensions/` 重载扩展并刷新页面）；真实页面复测尚未完成。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
 本地目录（本机）：
@@ -51,6 +51,7 @@
 | 0.1.60–0.1.61 | 12-19 | 网盘下载器持续修复与 PikPak 兼容补充（详见前序交接记录） |
 | 0.1.62 | 12-19 | 嗅探漏抓修复：取消大 JSON 响应的 8 MB `Content-Length` 整段跳过，读体上限提高到 16 MB；长 JSON / 内联状态改为 2 MB 重叠分窗扫描（最多 32 MB），不再只看开头；内联脚本单轮上报上限随 `sniffMaxResources` 放宽且超限不提前标记已扫；删除 MAIN world 的 `attachShadow` 改写（消除页面非法调用被误记为扩展错误），改由内容脚本用 `openOrClosedShadowRoot` 递归补扫 Shadow DOM 中的视频、图片和文件链接，并低频轮询 |
 | 0.1.63 | 12-19 | 嗅探与下载链路修复：X 专用时间线 / 内联 JSON 提取接入 fetch/XHR 嗅探与页面脚本扫描（未打开帖子也能发现图片、视频、文件）；X 图片统一升级到 `name=orig` 原图；`.m4s` 与 X 初始化段不再占用资源列表；DOM 配额与 API / 内联 / Performance 配额拆开，触顶后不再断开观察器；`ping` 遇到 `port disconnected` 时换新连接重试一次；下载请求「送达不确定」只通知、不自动重发或改投远程/浏览器，避免双下载 |
+| 0.1.64 | 12-19 | 百度面板彻底移除 Vue 组件树假文件回退，只信 `/share/list` 与真实 `fs_id`；X 时间线节点预算提到 25 万、补抓链接卡片 / `unified_card` 的原图与视频、高价值 API 资源独立配额且优先上报；面板与全局 toast 统一把 `port disconnected` 等底层错误翻成可操作中文（送达不确定仍不自动重发） |
 
 ## 三、已完成能力
 
@@ -128,11 +129,11 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 | 3 | FluxDown 找不到 FFmpeg（内置已复制） | 桌面端进程 PATH 未刷新 | 托盘退出后重启，或「设置 → 组件」填 `...\ffmpeg\bin\ffmpeg.exe` |
 | 4 | B 站音视频合并/音频缺失 | 0.1.45 修音频轨，0.1.46 起内置 FFmpeg；未做真实页面端到端回归 | 用资源面板点视频条目的「下载」（同时提交两轨） |
 | 5 | X 视频下载失败 / 抓到缩略图 | 0.1.52 阻止 `.m4s` 单分片误下载并补扫 `.m3u8/.mpd`；0.1.53 在 `background/downloads.ts` 三个入口统一拦截，分片 URL 自动改投同标签页已捕获的 HLS / DASH 清单；0.1.54 识别 X 的 `/0/0/` 初始化段（约 824 B，只有 `moov` 头），此前实测中它曾被当成完整视频提交；0.1.55 把同一媒体的主清单与多条完整 MP4 收拢成一个候选，默认取最高清完整 MP4 | 资源面板应只出现一条 X 视频候选，档位里是完整 `.mp4` 与清单兜底；点下载后看 `logs/fluxdown_*.log`，产物用 `ffprobe` 核对音视频轨 |
-| 6 | 百度分享页转存 `/FluxDown` 失败：`百度错误码 2` / `Extension context invalidated` / `请求失败: 0` | 0.1.56 补齐转存接口参数与签名，errno 2 重取分享上下文重试；扩展更新后 background 补注入 `cloud.js` 并让旧 LinkSwift 实例换线，错误文案改为中文「请刷新页面」；同时修掉 `waitResolve` 未检查解析器就报「尚未就绪」的缺陷。0.1.57 定位到 `errno 2` 的真正主因是 `fs_id` 超过 `Number.MAX_SAFE_INTEGER` 被 `JSON.parse` 截断末位，改用 `/share/list` 权威列表 + 字符串 `fs_id`，并修掉面板把页面静态资源当分享文件显示的假列表 | 更新后需刷新一次百度分享页再点下载；面板「文件」区应只出现真实分享文件，不再有 `analytics.pdf 44 B` 一类条目 |
+| 6 | 百度分享页转存 `/FluxDown` 失败：`百度错误码 2` / `Extension context invalidated` / `请求失败: 0`；面板把 `analytics.pdf` 等页面静态资源显示成分享文件 | 0.1.56 补齐转存接口参数与签名，errno 2 重取分享上下文重试；扩展更新后 background 补注入 `cloud.js` 并让旧 LinkSwift 实例换线；0.1.57 改用 `/share/list` 权威列表 + 字符串 `fs_id`；0.1.64 彻底删除 `baidu-page.js` 的 Vue 组件树 / DOM 回退，桥未就绪时等待重试并明确报中文错误，`open` / `up` / `download` 也只认官方接口返回的真实条目 | 更新后需刷新一次百度分享页再点下载；面板「文件」区应只出现真实分享文件，不再有 `analytics.pdf 44 B` 一类条目；若仍报错，先看页面是否已登录、分享是否过期，以及诊断页的连接事件 |
 | 7 | PikPak 登录态、转存与文件夹分享 | 0.1.59 已实现完整流程并通过服务层测试（匿名直链、匿名完整性失败回退登录、consent 记忆、trace 兜底、递归目录、100+ 分批、脏文件名清洗、CDN 网络错误不误判登录）；真实匿名 API 已用 6,431,603 B 的 `Doraemon ED 2.mp3` 走通首/中/尾 Range 校验与 `PikPakDownloadService.handle()`（下载函数为模拟） | 浏览器真实端到端（真实登录、转存、目录分享）尚未验证；真实验证失败时先看面板错误与 FluxDown 日志，并区分「需要登录」「需要转存授权」「CDN 网络错误」 |
-| 8 | 不打开视频 / 文件时嗅探不到、X 时间线资源不全、嗅探报 `attachShadow` 错误 | 0.1.62 取消大 JSON 的 8 MB `Content-Length` 整段跳过（有界读 16 MB）；长 JSON / 内联状态改为重叠分窗扫描；内联脚本单轮上报上限随 `sniffMaxResources` 放宽且超限不提前标记已扫；删除 MAIN world 的 `attachShadow` 改写，改由内容脚本递归补扫 Shadow DOM 中的视频、图片和文件链接并低频轮询 | 需在 `edge://extensions/` 重载 0.1.62 并刷新 X 页面；先看资源面板是否出现未打开帖子的图片 / 视频 / 文件，再看诊断页是否还有 `attachShadow` 错误记录 |
+| 8 | 不打开视频 / 文件时嗅探不到、X 时间线资源不全、嗅探报 `attachShadow` 错误 | 0.1.62 取消大 JSON 的 8 MB `Content-Length` 整段跳过（有界读 16 MB）；长 JSON / 内联状态改为重叠分窗扫描；内联脚本单轮上报上限随 `sniffMaxResources` 放宽且超限不提前标记已扫；删除 MAIN world 的 `attachShadow` 改写，改由内容脚本递归补扫 Shadow DOM 中的视频、图片和文件链接并低频轮询。0.1.64 把 X 结构化遍历预算提到深度 24 / 25 万节点 / 2000 结果，补抓链接卡片与 `unified_card` 的原图 / 视频，高价值 API 资源（视频、清单、文档、压缩包、原图）走独立配额并在单次扫描里优先于头像 / 缩略图等低价值资源上报 | 需在 `edge://extensions/` 重载 0.1.64 并刷新 X 页面；先看资源面板是否出现未打开帖子的图片 / 视频 / 文件，再看诊断页是否还有 `attachShadow` 错误记录 |
 | 9 | X 首页报 `port disconnected`、时间线里未打开帖子的视频 / 高清图片 / 文件发现不到、嗅探到一定数量后不再更新 | 0.1.63 把 X 专用时间线 / 内联 JSON 提取接入 fetch/XHR 嗅探与页面脚本扫描；X 图片统一升级到 `name=orig`；跳过 `.m4s` 与 X 初始化段；DOM 与 API / 内联 / Performance 使用独立配额，触顶不再断开 MutationObserver；`ping` 断连后换新连接重试一次 | 需重载扩展并刷新 X 页面后复测；若仍报错，先看诊断页的连接事件与扩展错误日志 |
-| 10 | 下载请求可能已送达 FluxDown 但未收到确认时，自动回退导致重复下载 | 0.1.63 将 `port disconnected` / `timeout` / `app_not_running` 归类为「送达不确定」，只通知用户，不自动重发、不改投远程、不回退浏览器 | 看到该提示时先到 FluxDown 任务列表确认是否已有任务，再决定是否手动重试 |
+| 10 | 下载请求可能已送达 FluxDown 但未收到确认时，自动回退导致重复下载；界面直接显示 `port disconnected` 等底层英文错误 | 0.1.63 将 `port disconnected` / `timeout` / `app_not_running` 归类为「送达不确定」，只通知用户，不自动重发、不改投远程、不回退浏览器；0.1.64 在面板 `normalizeUserFacingError` 与全局 `showToast` 两层把这类底层错误统一翻成可操作中文 | 看到该提示时先到 FluxDown 任务列表确认是否已有任务，再决定是否手动重试 |
 
 ### 6.2 设计边界（不计划绕过）
 
@@ -146,7 +147,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 - 真实网盘登录态下的端到端下载（百度、夸克、123 等）与 FluxDown 任务列表结果；0.1.58 的 `/share/list` + 全链路字符串 `fs_id` 修复尚未在真实分享页完成一次成功下载（需刷新页面后复测）。
 - PikPak 浏览器端到端：真实登录态读取、首次转存授权弹窗与记忆、`/FluxDown` 建目录/移动、文件夹分享与目录结构、超过 100 个文件真实分批，均只有单测/集成测试覆盖。真实浏览器打开已校验成功的匿名分享时页面显示「文件已被删除」，与当时 API 返回 `share_status=OK` 不一致，原因未确认。
 - PikPak 协议（签名、captcha、deviceId）按开源实现（gopeed-extension-pikpak，MIT；另参考 Alist / OpenList 流程）实现，真实接口变更后可能失效；来源与许可证已记入 `THIRD_PARTY_NOTICES.md`。
-- X / Twitter 真实页面嗅探与下载（0.1.63 已装入本机，需在 Edge 重载扩展并刷新页面后复测未打开帖子的资源嗅探、原图升级、面板条目与下载产物）；B 站真实页面的「视频+音频」合并结果。
+- X / Twitter 真实页面嗅探与下载（0.1.64 已装入本机，需在 Edge 重载扩展并刷新页面后复测未打开帖子的资源嗅探、链接卡片 / 原图升级、高价值资源优先上报、面板条目与下载产物）；B 站真实页面的「视频+音频」合并结果。
 - 不同 Edge 版本下 `Wait-InstalledExtension` 的 ID 发现时序。
 - `app/utils/filename.test.ts` 依赖 FluxDown 引擎仓库的共享用例表，文件缺失时该组跳过（1 skip 即此项）。
 - Dependabot 对 `bun.lock` 的 npm 生态支持（当前只开 GitHub Actions）。
@@ -227,7 +228,7 @@ git -C $clone push origin main
 
 ## 九、待办（按优先级）
 
-1. 真实环境回归：刷新百度分享页后验证 0.1.63 的 `/share/list` 文件列表、转存与直链下载（不再报 `errno 2`）；重载扩展后验证 X 首页不再报 `port disconnected`、未打开帖子的图片为 `name=orig` 原图、视频只保留完整 MP4 / HLS / DASH 候选；继续覆盖夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
+1. 真实环境回归：刷新百度分享页后验证 0.1.64 不再显示 `analytics.pdf` 等假文件、`/share/list` 文件列表与转存下载（不再报 `errno 2`）；重载扩展后验证 X 首页 / 时间线未打开帖子时的原图、完整视频与文件嗅探、高价值资源不被噪声挤掉、界面不再出现原始 `port disconnected`；继续覆盖夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
 2. PikPak 真实端到端回归：重载扩展后打开一个有效分享，验证面板列表、匿名完整下载、登录回退、首次转存授权与记忆、`/FluxDown` 移动、文件夹分享；结果写入本文件。
 3. zcode 等「拦不住」的下载：抓 `webRequest` 与 `downloads` 事件，判断是权限、时机还是站点自身下载方式。
 4. 网盘登录体验：评估「记住登录」提示与登录后自动续提链的覆盖范围（不引入凭证存储）。
