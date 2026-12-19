@@ -1,6 +1,6 @@
 # 项目状态（FluxDown 云盘下载拦截扩展）
 
-最后更新：2026-12-19 · 对应版本 **0.1.66** · 仓库 https://github.com/Jun081010/flux-cloud-extend
+最后更新：2026-12-19 · 对应版本 **0.1.68** · 仓库 https://github.com/Jun081010/flux-cloud-extend
 
 这份文件是交接用的「现在到哪了」：已完成的能力、已知缺陷、架构关键点、取证方式、待办。
 设计与契约细节见 `PROJECT.md`，使用者文档见 `README.md`。
@@ -9,12 +9,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | 最新 Release 标签仍为 v0.1.51，已按「小修改最新 Release」约定追加 0.1.64 热修附件；0.1.65 / 0.1.66 待追加（见待办） |
-| 分享包 SHA256 | 0.1.66：`bcaabef4c08dc3668f0f589eced97c68eb6d1dceae7efd01b381f53a903be18e`（`FluxDown-Cloud-Extension-0.1.66.zip`，58.2 MB） |
-| 扩展版本 | `app/package.json` = manifest = 0.1.66（Edge / Chrome 两套 MV3） |
-| 自动验证 | 提交 `f34a57a` 的 CI（run 50486925178）与 CodeQL（run 50486925189）均 success；此前 `01d1ead` / `f4ca73c` 也均 success。 |
-| 本地验证 | `bun run test:all` Bun 923 项通过、1 项跳过、0 失败；Node 65 项通过；`bun run typecheck` 通过；百度页面桥与 LinkSwift 补丁测试通过。 |
-| 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.66；分享包 0.1.66 打包并校验通过；本机 Edge 目录已覆盖为 0.1.66 并在 `edge://extensions/` 重载；真实拖拽复测因浏览器被切走尚未完成。 |
+| 发布版本 | 最新 Release 标签仍为 v0.1.51，已按「小修改最新 Release」约定追加 0.1.65–0.1.68 热修附件（GitHub digest 与本地一致） |
+| 分享包 SHA256 | 0.1.68：`2c89b472ccd82f740f978f713003393e0aea04a4549e5da1d8ad1312ffd2a26b`（`FluxDown-Cloud-Extension-0.1.68.zip`，58.2 MB） |
+| 扩展版本 | `app/package.json` = manifest = 0.1.68（Edge / Chrome 两套 MV3） |
+| 自动验证 | 提交 `03519e0` 的 CI 与 CodeQL 均 success；此前 `0885425` / `f34a57a` / `01d1ead` / `f4ca73c` 也均 success。 |
+| 本地验证 | `bun run test:all` Bun 932 项通过、1 项跳过、0 失败；Node 66 项通过（含 PikPak 服务 20 项）；`bun run typecheck` 通过；百度页面桥与 LinkSwift 补丁测试通过。 |
+| 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.68；分享包 0.1.68 打包并校验通过；本机 Edge 目录已覆盖为 0.1.68，需在 `edge://extensions/` 重载并刷新 PikPak 分享页；真实拖拽复测尚未完成。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
 本地目录（本机）：
@@ -54,6 +54,8 @@
 | 0.1.64 | 12-19 | 百度面板彻底移除 Vue 组件树假文件回退，只信 `/share/list` 与真实 `fs_id`；X 时间线节点预算提到 25 万、补抓链接卡片 / `unified_card` 的原图与视频、高价值 API 资源独立配额且优先上报；面板与全局 toast 统一把 `port disconnected` 等底层错误翻成可操作中文（送达不确定仍不自动重发） |
 | 0.1.65 | 12-19 | 资源嗅探去重与优先级：去掉全局 API 总上限，高价值 / 噪声各自独立配额；新增 `utils/resource-priority.ts`，`tab-state.ts` 淘汰时优先保留可下载价值高的资源 |
 | 0.1.66 | 12-19 | 小球缩略图落点修复：`drop-target.ts` 不再因 `<button>` 覆盖层跳过图片/媒体命中，支持 CSS `background-image` 与卡片内唯一 `<video>`，卡片内文件直链优先识别为文件；`PanelApp.tsx` 拖到图片时先按 `mediaId`/URL 匹配视频候选（保留音频轨），匹配不到才按图片下载；`selectDropCandidate` 增加 `allowFallback`，X 封面 mediaId 匹配失败时绝不误下其它视频；嗅探侧 `dom-scan.ts` 支持 CSS 背景图、`video[poster]` 带 `posterForMediaId` 与元素 key，`sensor.content.ts` 监听 `style`/`data-bg` 等属性变化 |
+| 0.1.67 | 12-19 | PikPak 拖拽初版：`drop-target.ts` 新增 `pikpak` 落点与 `matchPikPakItem` 名称匹配；`PanelApp.tsx` 拖到 PikPak 卡片时先取只读快照再走既有下载流程；`pikpak-core.ts` 新增 `handlePikPakSnapshotCore`（顶层 frame + 同源 + 分享页校验）；四语新增提示文案。已知缺口：卡片祖先选择器先命中缩略图容器、快照只返回当前目录、快照失败不区分登录/授权 |
+| 0.1.68 | 12-19 | PikPak 拖拽与全目录快照修复：`pikPakNameHint` 优先向上找真正的 `.file-item` 卡片（高亮框框整张卡片），从 `.name-box[title]` / `.name` / `img[alt]` / 卡片文本依次取名，并支持指针直接在文件名/标题条上的预览态；只在找不到卡片时退到 `[data-file-event]`；`pikpak-service.ts` 新增只读 `snapshot` 操作返回整个分享树（含嵌套目录）的所有文件与文件夹；`handlePikPakSnapshotCore` 改调 `snapshot`；`PanelApp.tsx` 快照失败时按 `needsLogin` / `needsConsent` / `incompletePreview` 打开面板并显示对应提示，匹配条目后按 `ids` 直接下载（不再传 `folderId`）；无文件名线索时仅「整个分享只有一个文件」才直接下；并发请求给出「请稍候」提示 |
 
 ## 三、已完成能力
 
@@ -136,7 +138,8 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 | 8 | 不打开视频 / 文件时嗅探不到、X 时间线资源不全、嗅探报 `attachShadow` 错误 | 0.1.62 取消大 JSON 的 8 MB `Content-Length` 整段跳过（有界读 16 MB）；长 JSON / 内联状态改为重叠分窗扫描；内联脚本单轮上报上限随 `sniffMaxResources` 放宽且超限不提前标记已扫；删除 MAIN world 的 `attachShadow` 改写，改由内容脚本递归补扫 Shadow DOM 中的视频、图片和文件链接并低频轮询。0.1.64 把 X 结构化遍历预算提到深度 24 / 25 万节点 / 2000 结果，补抓链接卡片与 `unified_card` 的原图 / 视频，高价值 API 资源（视频、清单、文档、压缩包、原图）走独立配额并在单次扫描里优先于头像 / 缩略图等低价值资源上报 | 需在 `edge://extensions/` 重载 0.1.64 并刷新 X 页面；先看资源面板是否出现未打开帖子的图片 / 视频 / 文件，再看诊断页是否还有 `attachShadow` 错误记录 |
 | 9 | X 首页报 `port disconnected`、时间线里未打开帖子的视频 / 高清图片 / 文件发现不到、嗅探到一定数量后不再更新 | 0.1.63 把 X 专用时间线 / 内联 JSON 提取接入 fetch/XHR 嗅探与页面脚本扫描；X 图片统一升级到 `name=orig`；跳过 `.m4s` 与 X 初始化段；DOM 与 API / 内联 / Performance 使用独立配额，触顶不再断开 MutationObserver；`ping` 断连后换新连接重试一次 | 需重载扩展并刷新 X 页面后复测；若仍报错，先看诊断页的连接事件与扩展错误日志 |
 | 10 | 下载请求可能已送达 FluxDown 但未收到确认时，自动回退导致重复下载；界面直接显示 `port disconnected` 等底层英文错误 | 0.1.63 将 `port disconnected` / `timeout` / `app_not_running` 归类为「送达不确定」，只通知用户，不自动重发、不改投远程、不回退浏览器；0.1.64 在面板 `normalizeUserFacingError` 与全局 `showToast` 两层把这类底层错误统一翻成可操作中文 | 看到该提示时先到 FluxDown 任务列表确认是否已有任务，再决定是否手动重试 |
-| 11 | 小球拖到 X 视频缩略图 / 预览图 / 多视频卡片时，无法直接下载或嗅探（只能下载静帧或提示无效落点） | 0.1.66：`<button>` 点击层不再屏蔽缩略图命中；支持 `<img>`、CSS `background-image`、`video[poster]` 与卡片内唯一 `<video>`；卡片内文件直链优先；图片落点先按 `mediaId`/URL 匹配视频候选并走 `downloadCandidate` 保留音频轨；`allowFallback=false` 且 X 封面 mediaId 不匹配时不误下其它视频 | 重载 0.1.66 并刷新 X 页面后，用 `Shift + 拖动` 拉内核小球拖到视频封面：应发送完整视频（含音频）而非静帧；多视频网格拖 A 卡片只能下 A |
+| 11 | 小球拖到 X 视频缩略图 / 预览图 / 多视频卡片时，无法直接下载或嗅探（只能下载静帧或提示无效落点） | 0.1.66：`<button>` 点击层不再屏蔽缩略图命中；支持 `<img>`、CSS `background-image`、`video[poster]` 与卡片内唯一 `<video>`；卡片内文件直链优先；图片落点先按 `mediaId`/URL 匹配视频候选并走 `downloadCandidate` 保留音频轨；`allowFallback=false` 且 X 封面 mediaId 不匹配时不误下其它视频 | 重载 0.1.68 并刷新 X 页面后，用 `Shift + 拖动` 拉内核小球拖到视频封面：应发送完整视频（含音频）而非静帧；多视频网格拖 A 卡片只能下 A |
+| 12 | PikPak 分享页里，小球拖到文件夹、多个视频缩略图或单文件预览态时无法直接下载或嗅探；拖到封面只拿到 screenshot 缩略图或报「读取文件列表失败」 | 0.1.67 新增 PikPak 专用落点与只读快照；0.1.68 修复卡片祖先选择器（先找 `.file-item`，不再停在 `.thumbnail-wrap[data-file-event]`，高亮框框整张卡片），支持指针直接在文件名/标题条上的预览态；快照改为返回整个分享树（含嵌套目录）；快照失败按登录/授权/不完整预览分别打开面板提示；匹配条目后按真实文件 ID 走既有下载流程（匿名完整直链 → 登录态 → 首次转存询问并记住） | 重载 0.1.68 并刷新 PikPak 分享页后，在文件夹分享 / 多视频网格 / 单文件预览三种页面各拖一次：应高亮整张卡片、FluxDown 收到真实文件而非缩略图；子目录里的文件也能匹配到；未登录或需转存时应打开面板给出对应提示 |
 
 ### 6.2 设计边界（不计划绕过）
 
@@ -151,7 +154,8 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 - PikPak 浏览器端到端：真实登录态读取、首次转存授权弹窗与记忆、`/FluxDown` 建目录/移动、文件夹分享与目录结构、超过 100 个文件真实分批，均只有单测/集成测试覆盖。真实浏览器打开已校验成功的匿名分享时页面显示「文件已被删除」，与当时 API 返回 `share_status=OK` 不一致，原因未确认。
 - PikPak 协议（签名、captcha、deviceId）按开源实现（gopeed-extension-pikpak，MIT；另参考 Alist / OpenList 流程）实现，真实接口变更后可能失效；来源与许可证已记入 `THIRD_PARTY_NOTICES.md`。
 - X / Twitter 真实页面嗅探与下载（0.1.64 已装入本机，需在 Edge 重载扩展并刷新页面后复测未打开帖子的资源嗅探、链接卡片 / 原图升级、高价值资源优先上报、面板条目与下载产物）；B 站真实页面的「视频+音频」合并结果。
-- 0.1.66 的缩略图拖拽修复只有单元测试覆盖（`drop-target.test.ts` 31 项）；真实 X 首页多视频网格的 `Shift + 拖动` 端到端复测尚未完成（重载后浏览器窗口被切到其它页面，未完成拖拽取证）。
+- 0.1.66 的缩略图拖拽修复与 0.1.67 / 0.1.68 的 PikPak 拖拽修复只有单元测试覆盖（`drop-target.test.ts` 现 38 项、`pikpak-service.test.ts` 20 项）；真实 X 首页多视频网格与真实 PikPak 分享页（文件夹 / 多视频网格 / 单文件预览）的 `Shift + 拖动` 端到端复测尚未完成（需重载 0.1.68 并刷新页面）。
+- PikPak 快照与拖拽的真实页面验证：0.1.68 只用真实 DOM 形状的夹具测试了卡片祖先选择、`name-box[title]` 取名、多文件不猜、嵌套目录全量快照；尚未在真实 PikPak 页面拖拽取证（浏览器此前被物理 Esc 停止 Computer Use，本轮未重新操作）。
 - 不同 Edge 版本下 `Wait-InstalledExtension` 的 ID 发现时序。
 - `app/utils/filename.test.ts` 依赖 FluxDown 引擎仓库的共享用例表，文件缺失时该组跳过（1 skip 即此项）。
 - Dependabot 对 `bun.lock` 的 npm 生态支持（当前只开 GitHub Actions）。
@@ -235,6 +239,7 @@ git -C $clone push origin main
 1. 真实环境回归：刷新百度分享页后验证 0.1.64 不再显示 `analytics.pdf` 等假文件、`/share/list` 文件列表与转存下载（不再报 `errno 2`）；重载扩展后验证 X 首页 / 时间线未打开帖子时的原图、完整视频与文件嗅探、高价值资源不被噪声挤掉、界面不再出现原始 `port disconnected`；继续覆盖夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
 1.1 0.1.66 真实拖拽回归：在 X 首页多视频网格与单视频卡片上，用 `Shift + 拖动` 拉内核小球拖到视频缩略图 / CSS 背景封面 / 多视频中的某一张，确认 FluxDown 收到对应视频（含音频）而非静帧、不误下其它视频；同时验证带文件直链的卡片下载的是文件而非缩略图。
 1.2 已完成：0.1.65 / 0.1.66 的 zip 与 `.zip.sha256` 已追加到最新 v0.1.51 Release（GitHub digest 与本地一致），推送后 CI / CodeQL 均 success。
+1.3 0.1.68 PikPak 真实拖拽回归：重载扩展并刷新 PikPak 分享页后，分别在文件夹分享、多视频网格、单文件预览三种页面用 `Shift + 拖动` 拖内核小球到卡片/缩略图/文件名上，确认高亮整张卡片、FluxDown 收到真实文件（含音频的完整视频 / 原文件）而非 screenshot 缩略图；再测子目录文件、未登录回退与首次转存授权。0.1.67 / 0.1.68 的 zip 与 `.zip.sha256` 已追加到最新 v0.1.51 Release，`03519e0` 的 CI / CodeQL 均 success。
 2. PikPak 真实端到端回归：重载扩展后打开一个有效分享，验证面板列表、匿名完整下载、登录回退、首次转存授权与记忆、`/FluxDown` 移动、文件夹分享；结果写入本文件。
 3. zcode 等「拦不住」的下载：抓 `webRequest` 与 `downloads` 事件，判断是权限、时机还是站点自身下载方式。
 4. 网盘登录体验：评估「记住登录」提示与登录后自动续提链的覆盖范围（不引入凭证存储）。
