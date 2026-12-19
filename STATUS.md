@@ -14,7 +14,7 @@
 | 扩展版本 | `app/package.json` = manifest = 0.1.59（Edge / Chrome 两套 MV3） |
 | 自动验证 | GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
 | 本地验证 | `bun run test:all` 883 项中 882 项通过、1 项跳过、0 失败；node:test 65 项通过（含 PikPak 服务 19 项）；`bun run typecheck` 通过。 |
-| 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.59；分享包 0.1.59 打包并校验通过；本机 Edge 目录已覆盖为 0.1.59（尚未重载扩展）。 |
+| 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.59；分享包 0.1.59 打包并校验通过；本机 Edge 目录已覆盖为 0.1.59（尚未重载扩展）；提交 `f72cc79` 的 GitHub CI 与 CodeQL 均成功。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
 本地目录（本机）：
