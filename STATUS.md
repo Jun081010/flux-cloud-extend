@@ -12,7 +12,7 @@
 | 发布版本 | 最新 Release 标签仍为 v0.1.51，已按「小修改最新 Release」约定追加 0.1.65–0.1.68 热修附件（GitHub digest 与本地一致） |
 | 分享包 SHA256 | 0.1.68：`2c89b472ccd82f740f978f713003393e0aea04a4549e5da1d8ad1312ffd2a26b`（`FluxDown-Cloud-Extension-0.1.68.zip`，58.2 MB） |
 | 扩展版本 | `app/package.json` = manifest = 0.1.68（Edge / Chrome 两套 MV3） |
-| 自动验证 | 提交 `03519e0` 的 CI 与 CodeQL 均 success；此前 `0885425` / `f34a57a` / `01d1ead` / `f4ca73c` 也均 success。 |
+| 自动验证 | 提交 `15a83c2`（含 `03519e0` 代码）的 CI 与 CodeQL 均 success；此前 `0885425` / `f34a57a` / `01d1ead` / `f4ca73c` 也均 success。 |
 | 本地验证 | `bun run test:all` Bun 932 项通过、1 项跳过、0 失败；Node 66 项通过（含 PikPak 服务 20 项）；`bun run typecheck` 通过；百度页面桥与 LinkSwift 补丁测试通过。 |
 | 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.68；分享包 0.1.68 打包并校验通过；本机 Edge 目录已覆盖为 0.1.68，需在 `edge://extensions/` 重载并刷新 PikPak 分享页；真实拖拽复测尚未完成。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
@@ -239,7 +239,7 @@ git -C $clone push origin main
 1. 真实环境回归：刷新百度分享页后验证 0.1.64 不再显示 `analytics.pdf` 等假文件、`/share/list` 文件列表与转存下载（不再报 `errno 2`）；重载扩展后验证 X 首页 / 时间线未打开帖子时的原图、完整视频与文件嗅探、高价值资源不被噪声挤掉、界面不再出现原始 `port disconnected`；继续覆盖夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
 1.1 0.1.66 真实拖拽回归：在 X 首页多视频网格与单视频卡片上，用 `Shift + 拖动` 拉内核小球拖到视频缩略图 / CSS 背景封面 / 多视频中的某一张，确认 FluxDown 收到对应视频（含音频）而非静帧、不误下其它视频；同时验证带文件直链的卡片下载的是文件而非缩略图。
 1.2 已完成：0.1.65 / 0.1.66 的 zip 与 `.zip.sha256` 已追加到最新 v0.1.51 Release（GitHub digest 与本地一致），推送后 CI / CodeQL 均 success。
-1.3 0.1.68 PikPak 真实拖拽回归：重载扩展并刷新 PikPak 分享页后，分别在文件夹分享、多视频网格、单文件预览三种页面用 `Shift + 拖动` 拖内核小球到卡片/缩略图/文件名上，确认高亮整张卡片、FluxDown 收到真实文件（含音频的完整视频 / 原文件）而非 screenshot 缩略图；再测子目录文件、未登录回退与首次转存授权。0.1.67 / 0.1.68 的 zip 与 `.zip.sha256` 已追加到最新 v0.1.51 Release，`03519e0` 的 CI / CodeQL 均 success。
+1.3 0.1.68 PikPak 真实拖拽回归：重载扩展并刷新 PikPak 分享页后，分别在文件夹分享、多视频网格、单文件预览三种页面用 `Shift + 拖动` 拖内核小球到卡片/缩略图/文件名上，确认高亮整张卡片、FluxDown 收到真实文件（含音频的完整视频 / 原文件）而非 screenshot 缩略图；再测子目录文件、未登录回退与首次转存授权。0.1.67 / 0.1.68 的 zip 与 `.zip.sha256` 已追加到最新 v0.1.51 Release，`15a83c2`（含 `03519e0` 代码）的 CI / CodeQL 均 success。
 2. PikPak 真实端到端回归：重载扩展后打开一个有效分享，验证面板列表、匿名完整下载、登录回退、首次转存授权与记忆、`/FluxDown` 移动、文件夹分享；结果写入本文件。
 3. zcode 等「拦不住」的下载：抓 `webRequest` 与 `downloads` 事件，判断是权限、时机还是站点自身下载方式。
 4. 网盘登录体验：评估「记住登录」提示与登录后自动续提链的覆盖范围（不引入凭证存储）。
