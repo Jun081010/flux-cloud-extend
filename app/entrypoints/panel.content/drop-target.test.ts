@@ -177,13 +177,42 @@ describe("resolveDropTargetAt", () => {
   const rect = (left: number, top: number, width: number, height: number): DOMRect =>
     ({ left, top, right: left + width, bottom: top + height, width, height, x: left, y: top }) as DOMRect;
 
-  function fakeDoc(element: Element, media: Element[], images: Element[] = [], href = "https://x.com/a/status/1") {
+  function fakeElement(options: {
+    localName: string;
+    attrs?: Record<string, string>;
+    currentSrc?: string;
+    rect: DOMRect;
+    parent?: Element | null;
+  }): Element {
+    const attrs = options.attrs ?? {};
+    return {
+      localName: options.localName,
+      shadowRoot: null,
+      currentSrc: options.currentSrc ?? "",
+      getAttribute: (name: string) => attrs[name] ?? null,
+      hasAttribute: (name: string) => name in attrs,
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      parentElement: options.parent ?? null,
+      ownerDocument: { baseURI: "https://x.com/a/status/1" },
+      getBoundingClientRect: () => options.rect,
+    } as unknown as Element;
+  }
+
+  function fakeDoc(
+    element: Element,
+    media: Element[],
+    images: Element[] = [],
+    href = "https://x.com/a/status/1",
+    extra: Record<string, Element[]> = {},
+  ) {
     return {
       elementFromPoint: () => element,
       querySelectorAll: (selector: string) => {
         if (selector === "video,audio") return media;
         if (selector === "img") return images;
-        return [];
+        return extra[selector] ?? [];
       },
       location: { href },
       baseURI: href,
@@ -284,6 +313,81 @@ describe("resolveDropTargetAt", () => {
     const target = resolveDropTargetAt(320, 180, fakeDoc(overlay, [video]));
     expect(target.kind).toBe("media");
     expect(target.kind === "media" ? target.mediaId : null).toBe("555");
+  });
+
+  test("X 视频缩略图被 button 点击层覆盖时仍命中视频落点", () => {
+    const button = fakeElement({
+      localName: "button",
+      rect: rect(0, 0, 600, 400),
+    });
+    const img = fakeElement({
+      localName: "img",
+      attrs: {},
+      currentSrc: "https://pbs.twimg.com/amplify_video_thumb/2123221745079668737/img/AbC?format=jpg&name=small",
+      rect: rect(0, 0, 600, 400),
+    });
+    const target = resolveDropTargetAt(300, 200, fakeDoc(button, [], [img]));
+    expect(target.kind).toBe("media");
+    expect(target.kind === "media" ? target.mediaId : null).toBe("2123221745079668737");
+  });
+
+  test("CSS background-image 视频封面也能还原为视频落点", () => {
+    const overlay = fakeElement({ localName: "div", rect: rect(0, 0, 600, 400) });
+    const card = fakeElement({
+      localName: "div",
+      attrs: {
+        style:
+          "background-image: url('https://pbs.twimg.com/ext_tw_video_thumb/777/img/x.jpg?name=small')",
+      },
+      rect: rect(0, 0, 600, 400),
+    });
+    const doc = fakeDoc(overlay, [], [], "https://x.com/a/status/1", {
+      "[style*='background-image'], [data-bg], [data-background]": [card],
+    });
+    const target = resolveDropTargetAt(300, 200, doc);
+    expect(target.kind).toBe("media");
+    expect(target.kind === "media" ? target.mediaId : null).toBe("777");
+  });
+
+  test("缩略图在带文件直链的卡片里时识别为文件而不是图片", () => {
+    const link = fakeElement({
+      localName: "a",
+      attrs: { href: "https://cdn.example.com/files/movie.mp4" },
+      rect: rect(0, 0, 600, 400),
+    });
+    const img = fakeElement({
+      localName: "img",
+      attrs: {},
+      currentSrc: "https://cdn.example.com/thumbs/movie.jpg",
+      rect: rect(0, 0, 600, 400),
+      parent: link,
+    });
+    const target = resolveDropTargetAt(300, 200, fakeDoc(img, [], [img]));
+    expect(target.kind).toBe("file");
+    expect(target.kind === "file" ? target.url : null).toBe("https://cdn.example.com/files/movie.mp4");
+  });
+
+  test("卡片内有唯一 video 时封面图优先还原为视频", () => {
+    const card = fakeElement({ localName: "div", rect: rect(0, 0, 600, 400) });
+    const video = {
+      localName: "video",
+      currentSrc: "https://cdn.example.com/v.mp4",
+      getAttribute: () => null,
+      querySelector: () => null,
+      ownerDocument: { baseURI: "https://x.com/a/status/1" },
+      getBoundingClientRect: () => rect(0, 0, 600, 400),
+    } as unknown as HTMLVideoElement;
+    card.querySelectorAll = (() => [video]) as unknown as Element["querySelectorAll"];
+    const img = fakeElement({
+      localName: "img",
+      attrs: {},
+      currentSrc: "https://cdn.example.com/thumbs/movie.jpg",
+      rect: rect(0, 0, 600, 400),
+      parent: card,
+    });
+    const target = resolveDropTargetAt(300, 200, fakeDoc(img, [], [img]));
+    expect(target.kind).toBe("media");
+    expect(target.kind === "media" ? target.url : null).toBe("https://cdn.example.com/v.mp4");
   });
 });
 
@@ -389,5 +493,42 @@ describe("selectDropCandidate", () => {
     const result = selectDropCandidate(view([first, second], "first"), "blob:", null, "222");
     expect(result?.row.candidate.id).toBe("second");
     expect(selectDropCandidate(view([first, second], "first"), "blob:", null, "333")).toBeNull();
+  });
+
+  test("唯一可下载候选允许 mediaId 兜底", () => {
+    const only = row("only", "https://cdn.example.com/only.mp4");
+    const result = selectDropCandidate(view([only]), null, null, "999");
+    expect(result?.row.candidate.id).toBe("only");
+  });
+
+  test("X 封面 mediaId 匹配不到时，唯一候选属于其它 X 媒体也不兜底", () => {
+    const other = row("other", "https://video.twimg.com/amplify_video/111/pl/a.m3u8");
+    expect(selectDropCandidate(view([other]), null, null, "999")).toBeNull();
+  });
+
+  test("图片落点禁用兜底：普通图片不误判为视频", () => {
+    const first = row("first", "https://video.twimg.com/amplify_video/111/pl/a.m3u8");
+    const second = row("second", "https://video.twimg.com/amplify_video/222/pl/b.m3u8");
+    // 图片 URL 与任何视频候选都不匹配，且不允许兜底 → null，调用方按图片下载。
+    expect(
+      selectDropCandidate(view([first, second]), "https://pbs.twimg.com/media/abc?format=jpg&name=orig", null, null, false),
+    ).toBeNull();
+    // 只有唯一候选、但图片与候选无关时也不能强行当视频。
+    expect(
+      selectDropCandidate(view([first]), "https://pbs.twimg.com/media/abc?format=jpg&name=orig", null, null, false),
+    ).toBeNull();
+  });
+
+  test("图片落点按封面 mediaId 命中对应视频候选", () => {
+    const first = row("first", "https://video.twimg.com/amplify_video/111/pl/a.m3u8");
+    const second = row("second", "https://video.twimg.com/amplify_video/222/pl/b.m3u8");
+    const result = selectDropCandidate(
+      view([first, second]),
+      "https://pbs.twimg.com/amplify_video_thumb/222/img/x.jpg?name=orig",
+      null,
+      "222",
+      false,
+    );
+    expect(result?.row.candidate.id).toBe("second");
   });
 });

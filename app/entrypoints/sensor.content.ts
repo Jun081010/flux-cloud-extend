@@ -44,6 +44,7 @@ import { sendAction } from "@/utils/messaging";
 import { isPageChange } from "@/utils/page-nav";
 import { normalizeHlsPlaylist } from "@/utils/hls-playlist";
 import type { ResourceMessagePayload } from "@/utils/resource-types";
+import { isHighValueResource as isHighValueDownloadResource } from "@/utils/resource-priority";
 import { normalizeSniffMaxResources } from "@/utils/sniff-limit";
 import { extractXTextResources, extractXTimelineResources } from "@/utils/x-media";
 import { isXInitSegmentUrl } from "@/utils/x-media";
@@ -72,11 +73,14 @@ const MUTATION_OBSERVER_OPTIONS: MutationObserverInit = {
     "data",
     "srcset",
     "poster",
+    "style",
     "data-src",
     "data-srcset",
     "data-original",
     "data-original-src",
     "data-lazy-src",
+    "data-bg",
+    "data-background",
   ],
 };
 
@@ -174,7 +178,6 @@ export default defineContentScript({
     // ===== 资源上报（合批 + 单页上限） =====
     const reportedUrls = new Set<string>();
     let reportedDomCount = 0;
-    let reportedApiCount = 0;
     let reportedHighValueApiCount = 0;
     let reportedNoiseApiCount = 0;
     /** 上限随配置变化：调高后 applyConfig → refreshSniffState 重新扫描并接上观察。 */
@@ -188,27 +191,8 @@ export default defineContentScript({
     const apiResourceLimit = (): number => Math.max(resourceLimit() * 4, 2000);
     const apiHighValueLimit = (): number => Math.max(resourceLimit() * 8, 8000);
     const apiNoiseLimit = (): number => apiResourceLimit();
-    const apiCapReached = (): boolean => reportedApiCount >= apiResourceLimit();
-    const isHighValueResource = (item: ResourceMessagePayload): boolean => {
-      if (
-        item.type === "video" ||
-        item.type === "audio" ||
-        item.type === "stream" ||
-        item.type === "document" ||
-        item.type === "archive" ||
-        item.type === "executable" ||
-        item.type === "torrent" ||
-        item.type === "subtitle" ||
-        item.type === "magnet"
-      ) {
-        return true;
-      }
-      if (item.type !== "image") return false;
-      // 图片只把原图 / 大图当高价值：X 的 name=orig、其它站点的原图路径。
-      return /[?&]name=orig(?:[&#]|$)/i.test(item.url) ||
-        /(?:^|[/_.-])(?:original|orig|full|raw)(?:[/_.-]|$)/i.test(item.url) ||
-        /\.(?:png|webp|tiff?)(?:[?#]|$)/i.test(item.url);
-    };
+    const isHighValueResource = (item: ResourceMessagePayload): boolean =>
+      isHighValueDownloadResource(item);
     let queue: ResourceMessagePayload[] = [];
     let flushTimer: number | undefined;
 
@@ -232,24 +216,30 @@ export default defineContentScript({
         // DOM 与 API/内联/清单使用独立配额，任一触顶都不能阻断另一条发现链路。
         const fromDom = item.detectedBy === "dom-scan" || item.detectedBy === "mutation-observer";
         if (fromDom && domCapReached()) continue;
-        if (!fromDom && apiCapReached()) continue;
+        // 高价值与噪声各自计数：不能再用「总数上限」拦高价值资源，
+        // 否则噪声先刷满配额后，后面的完整视频 / 清单 / 原图 / 文档仍会被饿死。
         const highValue = isHighValueResource(item);
         if (!fromDom && highValue && reportedHighValueApiCount >= apiHighValueLimit()) continue;
         if (!fromDom && !highValue && reportedNoiseApiCount >= apiNoiseLimit()) continue;
         const r = item.type === "image" ? { ...item, url: upgradeXImageUrl(item.url) } : item;
+        const upgraded = r.url !== item.url;
+        // 升级成原图后，如果原图地址早已报过，说明这条缩略图是同一资源的重复噪声，直接跳过。
         if (reportedUrls.has(r.url)) continue;
         reportedUrls.add(r.url);
         // 整体清空防 SPA 长时间运行内存增长；background 有基于 dedupeKey 的去重兜底。
         // 阈值须高于上限，否则清空后重扫到的同一批链接会被重复计数、提前触顶。
-        if (reportedUrls.size > Math.max(1000, resourceLimit() * 4, apiResourceLimit() * 2)) {
+        if (
+          reportedUrls.size >
+          Math.max(1000, resourceLimit() * 4, apiResourceLimit() * 2, apiHighValueLimit() + apiNoiseLimit())
+        ) {
           reportedUrls.clear();
         }
         r.pageUrl ||= location.href;
         queue.push(r);
         if (fromDom) reportedDomCount++;
-        else reportedApiCount++;
+        // 缩略图被折叠成原图时，它仍应计入噪声配额，避免同一张图的多个尺寸反复占用高价值额度。
         if (!fromDom) {
-          if (highValue) reportedHighValueApiCount++;
+          if (highValue && !upgraded) reportedHighValueApiCount++;
           else reportedNoiseApiCount++;
         }
       }
@@ -588,7 +578,6 @@ export default defineContentScript({
         /** SPA 路由切换：重置单页计数，必要时重新连接观察（新页面重新计数）。 */
         resetForNavigation(): void {
           reportedDomCount = 0;
-          reportedApiCount = 0;
           reportedHighValueApiCount = 0;
           reportedNoiseApiCount = 0;
           seenDomHits.clear();

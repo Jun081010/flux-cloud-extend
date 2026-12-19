@@ -11,6 +11,7 @@ import { normalizeDashManifest } from "@/utils/dash-manifest";
 import { isPageChange, pageUrlKey, type PageUrlChangeKind } from "@/utils/page-nav";
 import type { DashManifest } from "@/utils/dash-manifest";
 import { isManifestUrl, type DashManifestEntry } from "@/utils/media-candidates";
+import { isHighValueResource } from "@/utils/resource-priority";
 import type { HlsPlaylistEntry, HlsPlaylistInfo } from "@/utils/hls-playlist";
 import { extractFilenameFromUrl } from "@/utils/resource-types";
 import { upgradeXImageUrl } from "@/utils/x-image";
@@ -414,7 +415,7 @@ function evictLowest(map: Map<string, DetectedResource>): void {
   let victimScore = Infinity;
   let victimAt = Infinity;
   for (const [key, r] of map) {
-    const score = CONFIDENCE_ORDER[r.confidence];
+    const score = evictionPriority(r);
     if (score < victimScore || (score === victimScore && r.detectedAt < victimAt)) {
       victimScore = score;
       victimAt = r.detectedAt;
@@ -422,6 +423,18 @@ function evictLowest(map: Map<string, DetectedResource>): void {
     }
   }
   if (victimKey !== undefined) map.delete(victimKey);
+}
+
+/**
+ * 淘汰优先级：分数越低越先被淘汰。
+ *
+ * 只看 confidence 会让 API 扫描到的完整视频、清单、原图、文档（都是 medium）和头像 / 缩略图
+ * （同样是 medium）处于同一档，长信息流里先入库的完整视频反而先被淘汰。这里把「可下载价值」
+ * 作为主序，confidence 只作为同价值内部的次序。
+ */
+function evictionPriority(resource: DetectedResource): number {
+  const value = isHighValueResource(resource) ? 3 : 1;
+  return value * 10 + CONFIDENCE_ORDER[resource.confidence];
 }
 
 function mergeRuleIds(existing: DetectedResource, ruleIds: string[] | undefined): boolean {
@@ -475,6 +488,10 @@ function mergeResource(
   }
   if (!existing.elementKey && incoming.elementKey) {
     existing.elementKey = incoming.elementKey;
+    changed = true;
+  }
+  if (!existing.posterForMediaId && incoming.posterForMediaId) {
+    existing.posterForMediaId = incoming.posterForMediaId;
     changed = true;
   }
   // 同一媒体路径的签名/token 轮换会归并为同一 id：以最新 URL 与认证头为准，
@@ -583,6 +600,7 @@ export function ingestResources(
       elementKey: payload.elementKey,
       lang: payload.lang,
       label: payload.label,
+      posterForMediaId: payload.posterForMediaId,
     };
     if (!isWorthShowing(resource)) continue;
     if (isSegmentLike(resource)) evictOldestSegments(state.resources, MAX_SEGMENTS_PER_TAB - 1);

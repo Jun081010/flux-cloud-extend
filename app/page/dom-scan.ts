@@ -5,6 +5,7 @@
 import type { PageLink } from "@/background/protocol";
 import type { DetectionMethod, ResourceMessagePayload, ResourceType } from "@/utils/resource-types";
 import { isP2PLink, parseP2PName } from "@/utils/link-protocols";
+import { xVideoThumbMediaId } from "@/utils/x-media";
 
 export interface ScanContext {
   /** 规则引擎的 classify(url)。 */
@@ -41,6 +42,9 @@ export const SCAN_SELECTOR = [
   "embed",
   "object",
   "img",
+  "[style*='background-image']",
+  "[data-bg]",
+  "[data-background]",
   "link[rel]",
   "meta[property]",
   "meta[name]",
@@ -48,6 +52,17 @@ export const SCAN_SELECTOR = [
 
 function isInlineUrl(url: string): boolean {
   return url.startsWith("blob:") || url.startsWith("data:");
+}
+
+/** 内联 style / data-* 里的 CSS 背景图地址（懒加载站点常把缩略图放在背景图里）。 */
+function cssBackgroundUrl(element: Element): string | null {
+  if (typeof element.getAttribute !== "function") return null;
+  const raw = element.getAttribute("style") || element.getAttribute("data-bg") || element.getAttribute("data-background") || "";
+  const match = /url\(\s*(['"]?)(.*?)\1\s*\)/i.exec(raw);
+  if (!match || !match[2]) return null;
+  const value = match[2].trim();
+  if (!value || isInlineUrl(value)) return null;
+  return absoluteUrl(value) ?? null;
 }
 
 export function parseMagnetDisplayName(magnetUri: string): string | undefined {
@@ -65,6 +80,11 @@ export function isMediaishElement(el: Element): boolean {
     tag === "embed" ||
     tag === "object" ||
     tag === "img" ||
+    tag === "div" ||
+    tag === "span" ||
+    tag === "li" ||
+    tag === "section" ||
+    tag === "article" ||
     tag === "link" ||
     tag === "meta"
   ) {
@@ -221,7 +241,15 @@ export function checkElement(el: Element, by: DetectionMethod, ctx: ScanContext)
         if (url && !isInlineUrl(url)) out.push({ url, type: "video", quality: qualityOf(video), detectedBy: by });
       }
       if (ctx.sniffImages && video.poster && !isInlineUrl(video.poster)) {
-        out.push({ url: video.poster, type: "image", detectedBy: by });
+        const posterForMediaId = xVideoThumbMediaId(video.poster) ?? undefined;
+        const elementKey = ctx.keyOf(video);
+        out.push({
+          url: video.poster,
+          type: "image",
+          detectedBy: by,
+          ...(posterForMediaId ? { posterForMediaId } : {}),
+          ...(elementKey ? { elementKey } : {}),
+        });
       }
       break;
     }
@@ -250,6 +278,18 @@ export function checkElement(el: Element, by: DetectionMethod, ctx: ScanContext)
     case "a": {
       const r = anchorResource(el as HTMLAnchorElement, by, ctx);
       if (r) out.push(r);
+      if (ctx.sniffImages) {
+        const bg = cssBackgroundUrl(el);
+        if (bg && /^https?:/i.test(bg)) {
+          const posterForMediaId = xVideoThumbMediaId(bg) ?? undefined;
+          out.push({
+            url: bg,
+            type: "image",
+            detectedBy: by,
+            ...(posterForMediaId ? { posterForMediaId } : {}),
+          });
+        }
+      }
       break;
     }
     case "area": {
@@ -260,6 +300,24 @@ export function checkElement(el: Element, by: DetectionMethod, ctx: ScanContext)
     case "img": {
       const r = imageResource(el as HTMLImageElement, by);
       if (r && ctx.sniffImages) out.push(r);
+      break;
+    }
+    case "div":
+    case "span":
+    case "li":
+    case "section":
+    case "article": {
+      if (!ctx.sniffImages) break;
+      const url = cssBackgroundUrl(el);
+      if (url && /^https?:/i.test(url)) {
+        const posterForMediaId = xVideoThumbMediaId(url) ?? undefined;
+        out.push({
+          url,
+          type: "image",
+          detectedBy: by,
+          ...(posterForMediaId ? { posterForMediaId } : {}),
+        });
+      }
       break;
     }
     case "meta": {

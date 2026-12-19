@@ -72,6 +72,8 @@ export interface DetectedResource {
   lang?: string;
   /** 字幕标签（<track label>）。 */
   label?: string;
+  /** 该图片是某个视频的封面时，对应视频的 X 媒体 ID（用于把缩略图拖拽还原为视频下载）。 */
+  posterForMediaId?: string;
   /** 换页前请求的播放清单（自动连播预取的下一个视频）：只在关联到播放元素后展示。 */
   carried?: boolean;
 }
@@ -92,6 +94,11 @@ export interface ResourceMessagePayload {
   /** 字幕标签（<track label>）。 */
   label?: string;
   elementKey?: string;
+  /**
+   * 该资源是某个视频的封面/预览图时，记录对应视频的 X 媒体 ID。
+   * 下载层据此把「拖到缩略图」还原成「下载完整视频」，而不是只保存一张静帧。
+   */
+  posterForMediaId?: string;
 }
 
 // ===== 工具函数 =====

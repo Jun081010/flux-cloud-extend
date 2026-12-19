@@ -7,7 +7,7 @@ import { xVideoThumbMediaId } from "@/utils/x-media";
 
 export type DropTarget =
   | { kind: "media"; url: string | null; tag: string; element: Element; mediaId: string | null }
-  | { kind: "image"; url: string; tag: string; element: Element }
+  | { kind: "image"; url: string; tag: string; element: Element; mediaId: string | null }
   | { kind: "file"; url: string; tag: string; element: Element }
   | { kind: "share"; url: string; code: string | null; tag: string; element: Element }
   | { kind: "none"; reason: string };
@@ -118,6 +118,7 @@ export function selectDropCandidate(
   mediaUrl: string | null,
   elementKey: string | null = null,
   mediaIdHint: string | null = null,
+  allowFallback = true,
 ): DropCandidate | null {
   const rows = allRows(view);
   if (rows.length === 0) return null;
@@ -128,13 +129,29 @@ export function selectDropCandidate(
     if (byMediaId[0]) return { row: byMediaId[0], variantId: defaultVariantId(byMediaId[0]), reason: null };
     const blocked = rows.find((item) => rowMatchesMediaId(item, mediaIdHint) && blocker(item) !== null);
     if (blocked) return { row: blocked, variantId: defaultVariantId(blocked), reason: blocker(blocked) };
+    // 封面 mediaId 匹配不到时，只在「唯一可下载视频且它不属于其它 X 媒体」时兜底。
+    // X 视频的 mediaId 精确对应一条视频，匹配失败说明该候选属于别的视频，绝不能下错。
+    if (allowFallback && downloadable.length === 1 && !variantMediaId(downloadable[0].candidate.variants[0]?.videoUrl)) {
+      return { row: downloadable[0], variantId: defaultVariantId(downloadable[0]), reason: null };
+    }
     return null;
   }
   const byUrl = mediaUrl && mediaUrl !== "blob:" ? downloadable.filter((row) => rowMatchesMedia(row, mediaUrl)) : [];
   const exact = elementKey ? downloadable.filter((row) => row.elementKey === elementKey) : [];
   const activeKey = view?.activeElementKey;
   const active = activeKey ? downloadable.filter((row) => row.elementKey === activeKey) : [];
-  const row = byMediaId[0] ?? byUrl[0] ?? exact[0] ?? active[0] ?? downloadable[0] ?? null;
+  // 有些站点（例如未播放的 X 视频）只有封面 mediaId，没有可用的 video.currentSrc。
+  // 精确匹配不到时，只有「页面上唯一可下载的视频」才允许兜底；多视频网格里宁可提示，
+  // 也不能把用户拖到 A 封面上的动作下载成 B 视频。
+  const uniqueFallback = allowFallback && mediaIdHint && downloadable.length === 1 ? downloadable[0] : null;
+  const row =
+    byMediaId[0] ??
+    byUrl[0] ??
+    exact[0] ??
+    (allowFallback ? active[0] : null) ??
+    uniqueFallback ??
+    (allowFallback && !mediaIdHint ? downloadable[0] : null) ??
+    null;
   if (row) return { row, variantId: defaultVariantId(row), reason: null };
   const blocked = rows.find((item) => blocker(item) !== null);
   if (!blocked) return null;
@@ -185,21 +202,62 @@ function mediaAtPoint(x: number, y: number, doc: Document): HTMLMediaElement | n
   return best?.el ?? null;
 }
 
-/** 被覆盖层挡住的大图（帖内预览图、卡片图）。小图标不参与，避免抢走链接落点。 */
-function imageAtPoint(x: number, y: number, doc: Document): HTMLImageElement | null {
-  let best: { el: HTMLImageElement; area: number } | null = null;
+interface ImageHit {
+  element: Element;
+  url: string;
+}
+
+/** 从内联 style / data 属性里取 CSS 背景图地址（支持 url("...") 与 url('...')）。 */
+function cssBackgroundUrl(element: Element): string | null {
+  const style = element.getAttribute("style") ?? "";
+  const attr = element.getAttribute("data-bg") ?? element.getAttribute("data-background") ?? "";
+  const raw = style || attr;
+  if (!raw) return null;
+  const match = /url\(\s*(['"]?)(.*?)\1\s*\)/i.exec(raw);
+  if (!match || !match[2]) return null;
+  const value = match[2].trim();
+  if (value.startsWith("data:") || value.startsWith("blob:")) return null;
+  return normalizeHttpUrl(value, element.ownerDocument.baseURI);
+}
+
+/**
+ * 被覆盖层挡住的大图（帖内预览图、卡片图、视频封面）。
+ * 小图标不参与，避免抢走链接落点；X 视频封面优先于普通图片，避免卡片上的角标图片被选中。
+ */
+function imageAtPoint(x: number, y: number, doc: Document): ImageHit | null {
+  const hits: { hit: ImageHit; area: number; video: boolean }[] = [];
+  const consider = (element: Element, url: string | null) => {
+    if (!url) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.width < 48 || rect.height < 48 || !containsPoint(rect, x, y)) return;
+    hits.push({
+      hit: { element, url },
+      area: rect.width * rect.height,
+      video: xVideoThumbMediaId(url) !== null,
+    });
+  };
   for (const el of doc.querySelectorAll("img")) {
     const img = el as HTMLImageElement;
-    const rect = img.getBoundingClientRect();
-    if (rect.width < 48 || rect.height < 48 || !containsPoint(rect, x, y)) continue;
-    const area = rect.width * rect.height;
-    if (!best || area < best.area) best = { el: img, area };
+    consider(img, pickImageUrl(img));
   }
-  return best?.el ?? null;
+  for (const el of doc.querySelectorAll("[style*='background-image'], [data-bg], [data-background]")) {
+    consider(el, cssBackgroundUrl(el));
+  }
+  hits.sort((a, b) => {
+    if (a.video !== b.video) return a.video ? -1 : 1;
+    return a.area - b.area;
+  });
+  return hits[0]?.hit ?? null;
 }
 
 function mediaUrl(element: HTMLMediaElement): string | null {
-  const raw = element.currentSrc || element.getAttribute("src") || "";
+  const source = element.querySelector?.("source[src]")?.getAttribute("src");
+  const raw =
+    element.currentSrc ||
+    element.getAttribute("src") ||
+    source ||
+    element.getAttribute("data-src") ||
+    "";
   const normalized = normalizeHttpUrl(raw, element.ownerDocument.baseURI);
   return normalized ?? (raw.trim().startsWith("blob:") ? "blob:" : null);
 }
@@ -217,10 +275,73 @@ function mediaDropTarget(element: HTMLMediaElement): DropTarget {
 }
 
 /** 图片落点：X 视频封面不当作图片，转成对应视频的落点。 */
-function imageDropTarget(url: string, img: HTMLImageElement): DropTarget {
+function imageDropTarget(url: string, element: Element): DropTarget {
   const mediaId = xVideoThumbMediaId(url);
-  if (mediaId) return { kind: "media", url: null, tag: "img", element: img, mediaId };
-  return { kind: "image", url, tag: "img", element: img };
+  if (mediaId) return { kind: "media", url: null, tag: element.localName, element, mediaId };
+  return { kind: "image", url, tag: element.localName, element, mediaId: null };
+}
+
+/** 缩略图所在卡片里唯一的 `<video>`：用于封面图/覆盖层与播放器分离的站点。 */
+function nearestVideo(element: Element): HTMLMediaElement | null {
+  let current: Element | null = element;
+  for (let depth = 0; depth < 7 && current; depth += 1) {
+    if (typeof current.querySelectorAll === "function") {
+      const videos = current.querySelectorAll("video");
+      if (videos.length === 1) return videos[0] as HTMLMediaElement;
+      if (videos.length > 1) return null;
+    }
+    current = current.parentElement ?? null;
+  }
+  return null;
+}
+
+const CARD_FILE_ATTRS = [
+  "data-video-url",
+  "data-media-url",
+  "data-file-url",
+  "data-download-url",
+  "data-href",
+  "data-url",
+  "data-src",
+] as const;
+
+/** 卡片/文件行自身携带的直链属性（懒加载站点常把真实文件地址放在 data-* 上）。 */
+function cardFileUrl(element: Element): string | null {
+  if (typeof element.getAttribute !== "function") return null;
+  for (const attr of CARD_FILE_ATTRS) {
+    const raw = element.getAttribute(attr);
+    const url = normalizeHttpUrl(raw, element.ownerDocument.baseURI);
+    if (url && LINK_FILE_PATTERN.test(url)) return url;
+  }
+  return null;
+}
+
+/**
+ * 从落点元素向上找卡片级文件链接。
+ * 文件列表/视频网格的缩略图通常包在 `<a href="...mp4">` 或带 data-* 的卡片里，
+ * 只按图片处理会下载缩略图，而不是用户拖到的真实文件。
+ */
+function fileTargetFromContext(element: Element, start: Element | null): DropTarget | null {
+  let current: Element | null = start ?? element;
+  for (let depth = 0; depth < 7 && current; depth += 1) {
+    const direct = cardFileUrl(current);
+    if (direct) return { kind: "file", url: direct, tag: current.localName, element: current };
+    if (current.localName === "a") {
+      const href = attributeUrl(current, "href");
+      if (href) {
+        const shareUrl = cloudShareUrl(href);
+        if (shareUrl) {
+          const code = extractShareCode(shareUrl, current.textContent ?? "");
+          return { kind: "share", url: shareUrl, code, tag: "a", element: current };
+        }
+        if (LINK_FILE_PATTERN.test(href) || current.hasAttribute("download")) {
+          return { kind: "file", url: href, tag: "a", element: current };
+        }
+      }
+    }
+    current = current.parentElement ?? null;
+  }
+  return null;
 }
 
 function attributeUrl(element: Element, name: string): string | null {
@@ -348,20 +469,38 @@ export function resolveDropTargetAt(x: number, y: number, doc: Document = docume
 
   // 覆盖层命中的情况：先找指针矩形内的视频，再找大图，最后才按普通链接处理。
   const coveredMedia = mediaAtPoint(x, y, doc);
-  if (coveredMedia) return mediaDropTarget(coveredMedia);
+  if (coveredMedia) {
+    // video 若已挂在卡片里，优先使用卡片自身的文件链接（例如带下载按钮的预览卡片）。
+    const fileTarget = fileTargetFromContext(coveredMedia, target ?? coveredMedia);
+    return fileTarget ?? mediaDropTarget(coveredMedia);
+  }
 
-  const coveredImage =
-    target?.localName === "button" || target?.localName === "input" ? null : imageAtPoint(x, y, doc);
-  if (coveredImage && target?.localName !== "img") {
-    const url = pickImageUrl(coveredImage);
-    if (url) return imageDropTarget(url, coveredImage);
+  // 缩略图外层常是 <button>/<div> 点击层（X 的视频卡片就是这种结构）。
+  // 不能因为最上层是按钮就跳过图片命中，否则整个卡片都会变成 unsafe-link。
+  const coveredImage = imageAtPoint(x, y, doc);
+  if (coveredImage) {
+    const fileTarget = fileTargetFromContext(coveredImage.element, target);
+    if (fileTarget) return fileTarget;
+    // 视频缩略图优先还原成同一卡片里的 video，保留音轨/清单匹配能力。
+    const video = nearestVideo(coveredImage.element);
+    if (video) return mediaDropTarget(video);
+    return imageDropTarget(coveredImage.url, coveredImage.element);
   }
 
   if (target?.localName === "img") {
     const img = target as HTMLImageElement;
     const url = pickImageUrl(img);
-    return url ? imageDropTarget(url, img) : { kind: "none", reason: "unsafe-image-url" };
+    if (!url) return { kind: "none", reason: "unsafe-image-url" };
+    const fileTarget = fileTargetFromContext(img, target);
+    if (fileTarget) return fileTarget;
+    const video = nearestVideo(img);
+    if (video) return mediaDropTarget(video);
+    return imageDropTarget(url, img);
   }
+
+  // 缩略图/预览被按钮或 div 覆盖，但卡片本身带文件链接或 data-* 直链。
+  const contextFile = fileTargetFromContext(element, target);
+  if (contextFile) return contextFile;
 
   if (target) {
     const rawHref = (target.getAttribute("href") ?? "").trim();

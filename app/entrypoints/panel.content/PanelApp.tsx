@@ -668,7 +668,40 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       }
       return !!res?.ok;
     }
-    if (target.kind === "image" || target.kind === "file") return sendUrls(target.url);
+    if (target.kind === "file") return sendUrls(target.url);
+
+    // 拖到视频缩略图/预览图上：先尝试匹配已嗅探到的视频候选（保留音频轨与清单合并），
+    // 只有确实不是视频时才按图片下载。这样 X/微博/B站等把封面做成普通 <img> 的站点
+    // 也能在未播放、未打开帖子的情况下直接下载完整视频，而不是一张静帧。
+    if (target.kind === "image") {
+      const imageElementKey = mediaElementKey(target.element);
+      const videoCandidate = selectDropCandidate(
+        view,
+        target.url,
+        imageElementKey,
+        target.mediaId,
+        false,
+      );
+      if (videoCandidate?.reason === null) {
+        const res = await sendAction({
+          action: "downloadCandidate",
+          tabId: view.tabId,
+          candidateId: videoCandidate.row.candidate.id,
+          variantId: videoCandidate.variantId ?? undefined,
+        }).catch(() => null);
+        if (res?.success) showToast(t("list.sent"), "success");
+        else showToast(normalizeUserFacingError(res?.message) || t("list.sendFailed"), "error");
+        return !!res?.success;
+      }
+      if (videoCandidate?.reason) {
+        showToast(
+          videoCandidate.reason === "protected" ? t("float.protectedHint") : t("float.browserOnlyHint"),
+          "error",
+        );
+        return false;
+      }
+      return sendUrls(target.url);
+    }
 
     const direct = target.url && target.url !== "blob:" ? target.url : null;
     const elementKey = target.kind === "media" ? mediaElementKey(target.element) : null;
