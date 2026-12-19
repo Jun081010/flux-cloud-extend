@@ -9,12 +9,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | 最新 Release 标签仍为 v0.1.51，按「小修改最新 Release」约定追加 0.1.63 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.63.zip`（58.2 MB）+ `.zip.sha256` |
+| 发布版本 | 最新 Release 标签仍为 v0.1.51，已按「小修改最新 Release」约定追加 0.1.63 热修附件；分享包 `FluxDown-Cloud-Extension-0.1.63.zip`（58.2 MB）+ `.zip.sha256`，GitHub digest 与本地一致 |
 | 分享包 SHA256 | `00c88cff40a01e81a886be6632e5577edd6b24cf61bef48dfead62dccad437e3` |
 | 扩展版本 | `app/package.json` = manifest = 0.1.63（Edge / Chrome 两套 MV3） |
-| 自动验证 | GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
+| 自动验证 | 提交 `4026a40` 的 CI 与 CodeQL 均 success；GitHub Actions 运行类型检查、Bun / Node 测试、百度消息桥测试、打包夹具测试与双浏览器构建。 |
 | 本地验证 | `bun run test` 911 项通过、1 项跳过、0 失败；`bun run test:node` 65 项通过；`bun run typecheck` 通过。 |
-| 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.63；分享包 0.1.63 打包并校验通过；本机 Edge 目录已覆盖为 0.1.63（需在 `edge://extensions/` 重载扩展并刷新页面）。 |
+| 构建 | `build`（Chrome）、`build:edge` 成功，双 manifest = 0.1.63；分享包 0.1.63 打包并校验通过；本机 Edge 目录已覆盖为 0.1.63（需在 `edge://extensions/` 重载扩展并刷新页面）；真实页面复测尚未完成。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
 本地目录（本机）：
