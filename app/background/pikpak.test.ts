@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   extractPikPakCredentials,
   handlePikPakPageCore as handlePikPakPage,
+  handlePikPakSnapshotCore as handlePikPakSnapshot,
   pikPakCreateClient,
   setPikPakAdapterDeps,
   setPikPakAdapterDownload,
@@ -77,6 +78,15 @@ describe("PikPak background adapter", () => {
     } as Sender;
     await expect(handlePikPakPage({ op: "status" }, crossOrigin))
       .resolves.toMatchObject({ ok: false, error: "sender origin mismatch" });
+  });
+
+  test("snapshot is read-only, requires top-frame PikPak share page and never leaks credentials", async () => {
+    await expect(handlePikPakSnapshot({ ...sender("https://mypikpak.com/s/abc"), frameId: 1 } as Sender))
+      .resolves.toMatchObject({ ok: false, error: "top frame required" });
+    await expect(handlePikPakSnapshot(sender("https://example.com/s/abc")))
+      .resolves.toMatchObject({ ok: false, error: "unsupported page" });
+    await expect(handlePikPakSnapshot(sender("https://mypikpak.com/drive/my")))
+      .resolves.toMatchObject({ ok: false, error: "not a PikPak share page" });
   });
 
   test("extracts only the current access token and user id", () => {

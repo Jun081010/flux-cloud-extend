@@ -461,6 +461,31 @@ describe("PikPakDownloadService", () => {
     assert.equal(state.downloads[0].items[0].filename, "same.bin");
   });
 
+  test("snapshot 只读返回整个分享树的条目（含嵌套目录），不转存不下载", async () => {
+    const state = fixture();
+    const result = await state.service.handle({ op: "snapshot" }, context);
+    assert.equal(result.ok, true);
+    assert.equal(result.items?.length, 3);
+    const ids = result.items?.map((item) => item.id).sort();
+    assert.deepEqual(ids, ["folder", "folder-file", "root-file"]);
+    const nested = result.items?.find((item) => item.id === "folder-file");
+    assert.equal(nested?.isDir, false);
+    assert.equal(nested?.size, 20);
+    assert.deepEqual(
+      result.items?.find((item) => item.id === "folder")?.isDir,
+      true,
+    );
+    assert.equal(state.downloads.length, 0);
+    assert.equal(
+      state.clientCalls.some((call) => call.method === "restoreFiles" || call.method === "moveFiles"),
+      false,
+    );
+    assert.equal(
+      state.clientCalls.some((call) => call.method === "listFolder"),
+      true,
+    );
+  });
+
   test("匿名网络错误不会误判为登录问题", async () => {
     const state = fixture();
     state.anonymousNetworkError = true;

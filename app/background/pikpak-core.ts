@@ -207,3 +207,20 @@ export async function handlePikPakPageCore(
     pageUrl: page.pageUrl,
   });
 }
+
+/**
+ * 只读快照：供页面内悬浮球把「拖到的卡片/缩略图」精确对应到真实文件 ID。
+ * 不转存、不下载、不返回凭证；仅允许当前 PikPak 分享页的顶层 frame 调用。
+ */
+export async function handlePikPakSnapshotCore(
+  sender: Sender,
+): Promise<PikPakPageResult> {
+  const page = senderPikPakPage(sender);
+  if (!page.ok) return { ok: false, error: page.error };
+  const result = await getService().handle(
+    { op: "snapshot" },
+    { tabId: page.tabId, pageUrl: page.pageUrl },
+  );
+  if (!result.ok) return result;
+  return { ok: true, items: result.items ?? [] };
+}

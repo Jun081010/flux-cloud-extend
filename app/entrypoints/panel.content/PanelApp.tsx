@@ -22,7 +22,13 @@ import { ResourceList } from "@/ui/features/ResourceList";
 import { useTabView } from "@/ui/hooks/useTabView";
 import { useT } from "@/ui/i18n";
 import { useThemeAttr } from "@/ui/theme";
-import { cloudShareUrl, resolveDropTargetAt, selectDropCandidate, type DropTarget } from "./drop-target";
+import {
+  cloudShareUrl,
+  matchPikPakItem,
+  resolveDropTargetAt,
+  selectDropCandidate,
+  type DropTarget,
+} from "./drop-target";
 
 const DOT_POS_KEY = "fluxdown_dot_pos";
 const DOT_SIZE = 36;
@@ -33,7 +39,14 @@ const PANEL_W = 380;
 const PANEL_H = 460;
 
 type Side = "left" | "right";
-type DropFeedback = { x: number; y: number; width: number; height: number; kind: string };
+type DropFeedback = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind: string;
+  target: DropTarget;
+};
 
 type PikPakPageResult = {
   ok: boolean;
@@ -54,7 +67,7 @@ type PikPakPageResult = {
 };
 
 type PikPakRequestSpec = {
-  op: "list" | "download" | "auto" | "consent-reset";
+  op: "list" | "snapshot" | "download" | "auto" | "consent-reset";
   folderId?: string;
   ids?: string[];
   recursive?: boolean;
@@ -392,7 +405,10 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   };
 
   const runPikPakDownload = async (request: PikPakRequestSpec): Promise<PikPakPageResult | null> => {
-    if (pikpakDownloading) return null;
+    if (pikpakDownloading) {
+      showToast(t("float.pikpakBusy"), "info");
+      return null;
+    }
     setPikpakDownloading(true);
     setPikpakOutcome(null);
     const result = await pikpakPageRequest(request);
@@ -637,7 +653,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       setDropFeedback(null);
       return;
     }
-    setDropFeedback({ x: rect.left, y: rect.top, width: rect.width, height: rect.height, kind: target.kind });
+    setDropFeedback({ x: rect.left, y: rect.top, width: rect.width, height: rect.height, kind: target.kind, target });
   };
 
   const handleDrop = async (target: DropTarget): Promise<boolean> => {
@@ -667,6 +683,44 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
         showToast(normalizeUserFacingError(detail) || t("float.shareOpenFailed"), "error");
       }
       return !!res?.ok;
+    }
+    if (target.kind === "pikpak") {
+      // PikPak 分享页没有真实文件直链（封面只是 screenshot 缩略图），
+      // 只能按拖到的卡片文件名去匹配后台只读快照里的真实文件 ID，再走既有下载流程。
+      const snapshot = await sendAction<"pikpakSnapshot">({ action: "pikpakSnapshot" }).catch(() => null);
+      if (!snapshot?.ok) {
+        if (snapshot?.needsLogin || snapshot?.needsConsent || snapshot?.incompletePreview) {
+          setPikpakOutcome(
+            snapshot.needsLogin
+              ? { kind: "login", text: t("panel.pikpakNeedsLoginDetail") }
+              : snapshot.needsConsent
+                ? { kind: "consent", text: t("panel.pikpakConsentPrompt") }
+                : { kind: "incomplete", text: t("panel.pikpakIncompletePreview") },
+          );
+          setOpen(true);
+          return false;
+        }
+        showToast(t("float.pikpakSnapshotFailed"), "error");
+        return false;
+      }
+      const entries = snapshot.items ?? [];
+      if (entries.length === 0) {
+        showToast(t("float.pikpakItemMissing"), "error");
+        return false;
+      }
+      const item = matchPikPakItem(target.nameHint, entries);
+      if (!item) {
+        showToast(t("float.pikpakItemMissing"), "error");
+        return false;
+      }
+      const result = await runPikPakDownload({
+        op: "download",
+        ids: [item.id],
+        recursive: item.isDir,
+      });
+      if (result?.ok) return (result.sent ?? 0) > 0;
+      if (result?.needsConsent || result?.needsLogin || result?.incompletePreview) setOpen(true);
+      return false;
     }
     if (target.kind === "file") return sendUrls(target.url);
 
@@ -774,7 +828,15 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       setCore(null);
       return;
     }
-    const target = resolveDropTargetAt(pointer.x, pointer.y);
+    // 先按松手坐标重新解析；内核被 pointer capture 时 elementFromPoint 可能命中内核自身
+    // （返回 none / no-element），这时回退到拖动过程中最后一次有效落点（含 PikPak 文件名提示）。
+    const fresh = resolveDropTargetAt(pointer.x, pointer.y);
+    const feedbackTarget = dropFeedback?.target;
+    const target = fresh.kind !== "none"
+      ? fresh
+      : feedbackTarget && feedbackTarget.kind !== "none"
+        ? feedbackTarget
+        : fresh;
     if (target.kind === "none") {
       if (target.reason !== "no-element") showToast(t("notify.videoSourceUnavailableTitle"), "error");
       return;

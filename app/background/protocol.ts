@@ -389,6 +389,7 @@ export interface MessageMap {
   cloudDownload: { req: CloudDownloadRequestPayload; res: CloudDownloadResult };
   cloudPage: { req: CloudPageRequest; res: CloudPageResult };
   pikpakPage: { req: PikPakPageRequest; res: PikPakPageResult };
+  pikpakSnapshot: { req: Record<never, never>; res: PikPakPageResult };
 }
 
 export type MessageAction = keyof MessageMap;
@@ -481,6 +482,8 @@ export interface CloudPageFile {
   name: string;
   size: number;
   isDir: boolean;
+  /** 可选：相对分享根的目录路径，用于区分不同目录下的同名文件。 */
+  path?: string;
 }
 
 export interface CloudPageResult {
@@ -504,6 +507,7 @@ export type PikPakConsent = "unknown" | "allow" | "deny";
 export type PikPakPageOp =
   | "status"
   | "list"
+  | "snapshot"
   | "download"
   | "auto"
   | "consent-reset";

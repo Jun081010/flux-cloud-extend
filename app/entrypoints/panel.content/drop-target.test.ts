@@ -4,6 +4,8 @@ import { DEFAULT_SITE_PROFILE } from "@/utils/site-profiles";
 import type { MediaCandidate } from "@/utils/media-candidates";
 import {
   cloudShareUrl,
+  isPikPakShareDocument,
+  matchPikPakItem,
   normalizeHttpUrl,
   pickImageUrl,
   resolveDropTargetAt,
@@ -530,5 +532,179 @@ describe("selectDropCandidate", () => {
       false,
     );
     expect(result?.row.candidate.id).toBe("second");
+  });
+});
+
+describe("PikPak 分享页落点", () => {
+  function node(
+    tag: string,
+    attrs: Record<string, string>,
+    options: {
+      text?: string;
+      rect?: { left: number; top: number; width: number; height: number };
+      parent?: Element | null;
+      children?: Element[];
+    } = {},
+  ): Element {
+    const r = options.rect ?? { left: 0, top: 0, width: 0, height: 0 };
+    const children = options.children ?? [];
+    const self = {
+      localName: tag,
+      shadowRoot: null,
+      currentSrc: attrs.src ?? "",
+      className: attrs.class ?? "",
+      textContent: options.text ?? "",
+      parentElement: options.parent ?? null,
+      ownerDocument: { baseURI: "https://mypikpak.com/s/abc" },
+      getAttribute: (name: string) => attrs[name] ?? null,
+      hasAttribute: (name: string) => name in attrs,
+      matches: (selector: string) => selector.split(",").some((part) => {
+        const s = part.trim();
+        if (s.startsWith(".")) return (attrs.class ?? "").split(/\s+/).includes(s.slice(1));
+        if (s.startsWith("[") && s.endsWith("]")) return s.slice(1, -1) in attrs;
+        return s === tag;
+      }),
+      closest: () => null,
+      querySelector: (selector: string) => {
+        for (const child of children) {
+          const hit = (child as unknown as { matches?: (s: string) => boolean }).matches?.(selector);
+          if (hit) return child;
+          const nested = child.querySelector(selector);
+          if (nested) return nested;
+        }
+        return null;
+      },
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({
+        left: r.left,
+        top: r.top,
+        right: r.left + r.width,
+        bottom: r.top + r.height,
+        width: r.width,
+        height: r.height,
+        x: r.left,
+        y: r.top,
+      }) as DOMRect,
+    };
+    return self as unknown as Element;
+  }
+
+  function pikPakDoc(element: Element, images: Element[] = [], href = "https://mypikpak.com/s/VP6O2WzaLvfItCYr0gr8J-pso2") {
+    return {
+      elementFromPoint: () => element,
+      querySelectorAll: (selector: string) => (selector === "img" ? images : []),
+      location: { href },
+      baseURI: href,
+    } as unknown as Document;
+  }
+
+  test("识别 PikPak 分享页，不把普通页面当 PikPak", () => {
+    expect(isPikPakShareDocument({ location: { href: "https://mypikpak.com/s/abc" } } as Document)).toBe(true);
+    expect(isPikPakShareDocument({ location: { href: "https://www.mypikpak.net/s/abc/file1" } } as Document)).toBe(true);
+    expect(isPikPakShareDocument({ location: { href: "https://mypikpak.com/drive/my" } } as Document)).toBe(false);
+    expect(isPikPakShareDocument({ location: { href: "https://x.com/a/status/1" } } as Document)).toBe(false);
+  });
+
+  test("拖到单文件预览封面：返回文件名提示而不是下载 screenshot 缩略图", () => {
+    const card = node("div", { class: "single file-item" });
+    const nameBox = node("div", { class: "name-box", title: "电影 2026_HD.mp4" }, { parent: card });
+    (card as unknown as { querySelector: (s: string) => Element | null }).querySelector = (selector: string) =>
+      selector.includes("name-box") ? nameBox : null;
+    const img = node(
+      "img",
+      {
+        class: "el-image__inner",
+        alt: "电影 2026_HD.mp4",
+        src: "https://sg-thumbnail-drive.mypikpak.com/v0/screenshot-thumbnails/ABC/720/2048",
+      },
+      { rect: { left: 0, top: 0, width: 900, height: 500 }, parent: card },
+    );
+    const target = resolveDropTargetAt(300, 200, pikPakDoc(img, [img]));
+    expect(target.kind).toBe("pikpak");
+    expect(target.kind === "pikpak" ? target.nameHint : null).toBe("电影 2026_HD.mp4");
+    expect(target.element).toBe(card);
+  });
+
+  test("多文件网格：只取拖到卡片的文件名，不拿整页文本", () => {
+    const firstCard = node("div", { class: "file-item" });
+    const secondCard = node("div", { class: "file-item" });
+    const firstImg = node("img", { alt: "a.mp4", src: "https://cdn.example.com/a-thumb.jpg" }, { parent: firstCard });
+    const secondImg = node("img", { alt: "b.mp4", src: "https://cdn.example.com/b-thumb.jpg" }, { parent: secondCard });
+    (firstCard as unknown as { querySelector: (s: string) => Element | null }).querySelector = (selector: string) =>
+      selector.includes("img") ? firstImg : null;
+    (secondCard as unknown as { querySelector: (s: string) => Element | null }).querySelector = (selector: string) =>
+      selector.includes("img") ? secondImg : null;
+    const target = resolveDropTargetAt(300, 200, pikPakDoc(secondImg, [firstImg, secondImg]));
+    expect(target.kind).toBe("pikpak");
+    expect(target.kind === "pikpak" ? target.nameHint : null).toBe("b.mp4");
+    expect(target.element).toBe(secondCard);
+  });
+
+  test("真实 PikPak DOM：缩略图容器不是卡片，向上找到 .file-item 并从 name-box 取名", () => {
+    const card = node("div", { class: "single file-item" });
+    const nameBox = node("div", { class: "name-box", title: "合集 2026_HD.mp4" }, { parent: card });
+    (card as unknown as { querySelector: (s: string) => Element | null }).querySelector = (selector: string) =>
+      selector.includes("name-box") ? nameBox : null;
+    const cover = node("div", { class: "el-image" }, { parent: card });
+    const fileCover = node("div", { class: "file-cover" }, { parent: cover });
+    const thumbnail = node("div", { class: "thumbnail media-file" }, { parent: fileCover });
+    const wrap = node("div", { class: "thumbnail-wrap", "data-file-event": "" }, { parent: thumbnail });
+    const img = node(
+      "img",
+      {
+        class: "el-image__inner",
+        alt: "封面图",
+        src: "https://sg-thumbnail-drive.mypikpak.com/v0/screenshot-thumbnails/ABC/720/2048",
+      },
+      { rect: { left: 0, top: 0, width: 640, height: 360 }, parent: wrap },
+    );
+    const target = resolveDropTargetAt(300, 200, pikPakDoc(img, [img]));
+    expect(target.kind).toBe("pikpak");
+    expect(target.kind === "pikpak" ? target.nameHint : null).toBe("合集 2026_HD.mp4");
+    // 高亮框必须是整张卡片，而不是只框住缩略图
+    expect(target.element).toBe(card);
+  });
+
+  test("只有 data-file-event 容器时退回该容器，但仍能取到文件名", () => {
+    const wrap = node("div", { class: "thumbnail-wrap", "data-file-event": "" });
+    const nameBox = node("div", { class: "name-box", title: "单文件.mkv" }, { parent: wrap });
+    (wrap as unknown as { querySelector: (s: string) => Element | null }).querySelector = (selector: string) =>
+      selector.includes("name-box") ? nameBox : null;
+    const img = node(
+      "img",
+      { alt: "", src: "https://sg-thumbnail-drive.mypikpak.com/v0/screenshot-thumbnails/ABC/720/2048" },
+      { rect: { left: 0, top: 0, width: 640, height: 360 }, parent: wrap },
+    );
+    const target = resolveDropTargetAt(300, 200, pikPakDoc(img, [img]));
+    expect(target.kind).toBe("pikpak");
+    expect(target.kind === "pikpak" ? target.nameHint : null).toBe("单文件.mkv");
+    expect(target.element).toBe(wrap);
+  });
+
+  test("PikPak 页面空白处不返回 pikpak 落点", () => {
+    const blank = node("div", { class: "page-background" }, { rect: { left: 0, top: 0, width: 1200, height: 800 } });
+    const target = resolveDropTargetAt(600, 400, pikPakDoc(blank, []));
+    expect(target.kind).toBe("none");
+  });
+
+  test("按名称精确匹配 PikPak 快照条目；多候选或无提示时绝不猜", () => {
+    const items = [
+      { id: "f1", name: "奇迹梦之队.mp4", isDir: false },
+      { id: "f2", name: "奇迹梦之队2.mp4", isDir: false },
+      { id: "d1", name: "合集", isDir: true },
+    ];
+    expect(matchPikPakItem("奇迹梦之队.mp4", items)?.id).toBe("f1");
+    expect(matchPikPakItem("奇迹梦之队2.mp4", items)?.id).toBe("f2");
+    expect(matchPikPakItem("合集", items)?.id).toBe("d1");
+    expect(matchPikPakItem("", items)).toBeNull();
+    expect(matchPikPakItem(null, items)).toBeNull();
+    expect(matchPikPakItem("不存在的文件.mp4", items)).toBeNull();
+    // 唯一候选且没有提示（单文件页只拖到卡片空白处）时允许唯一匹配
+    expect(matchPikPakItem(null, [items[0]])?.id).toBe("f1");
+    // 同名两条不能猜
+    expect(matchPikPakItem("同名.mp4", [
+      { id: "x1", name: "同名.mp4", isDir: false },
+      { id: "x2", name: "同名.mp4", isDir: false },
+    ])).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 import {
   handlePikPakPageCore,
+  handlePikPakSnapshotCore,
   setPikPakAdapterDownload,
   setPikPakAdapterDeps,
 } from "./pikpak-core";
@@ -63,4 +64,8 @@ setPikPakAdapterDownload(async (items, context) =>
 
 export async function handlePikPakPage(request: unknown, sender: Parameters<typeof handlePikPakPageCore>[1]) {
   return handlePikPakPageCore(request, sender);
+}
+
+export async function handlePikPakSnapshot(sender: Parameters<typeof handlePikPakSnapshotCore>[0]) {
+  return handlePikPakSnapshotCore(sender);
 }

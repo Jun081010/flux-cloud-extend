@@ -249,6 +249,8 @@ export class PikPakDownloadService {
         case "status":
         case "list":
           return await this.list(parsed, request.folderId, context);
+        case "snapshot":
+          return await this.snapshot(parsed, context);
         case "download":
           return await this.download(parsed, request, context, false);
         case "auto":
@@ -328,6 +330,37 @@ export class PikPakDownloadService {
     });
     const consent = normalizeConsent(await this.deps.getConsent());
     return { ...share, consent };
+  }
+
+  /**
+   * 只读快照：返回整个分享树里的全部文件与文件夹（含嵌套目录），供拖拽按名称匹配。
+   * 不读取凭证以外的数据、不转存、不下载。
+   */
+  async snapshot(
+    parsed: NonNullable<ReturnType<typeof parsePikPakShareUrl>>,
+    context: PikPakRequestContext,
+  ): Promise<PikPakPageResult> {
+    const entries = await this.withShareContext(parsed, context, async (shareContext) => {
+      const tree = await this.getTree(shareContext);
+      const items: CloudPageFile[] = [
+        ...tree.folders.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          size: 0,
+          isDir: true,
+          path: entry.relativePath,
+        })),
+        ...tree.files.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          size: typeof entry.size === "number" ? entry.size : 0,
+          isDir: false,
+          path: entry.ancestorNames.join("/"),
+        })),
+      ];
+      return items;
+    });
+    return { ok: true, items: entries };
   }
 
   private async download(
