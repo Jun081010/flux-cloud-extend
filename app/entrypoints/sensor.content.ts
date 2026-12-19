@@ -175,10 +175,40 @@ export default defineContentScript({
     const reportedUrls = new Set<string>();
     let reportedDomCount = 0;
     let reportedApiCount = 0;
+    let reportedHighValueApiCount = 0;
+    let reportedNoiseApiCount = 0;
     /** 上限随配置变化：调高后 applyConfig → refreshSniffState 重新扫描并接上观察。 */
     const domCapReached = (): boolean => reportedDomCount >= resourceLimit();
+    /**
+     * API / 内联 JSON 里既有完整视频、清单、原图和文档，也有头像、缩略图、埋点等噪声。
+     * 旧实现把所有 API 资源混在一个 2000 条配额里，长信息流刷到上限后就永久不再上报，
+     * 后面的视频和文件全被饿死。现在高价值资源走独立配额（不封顶于噪声额度），
+     * 噪声仍有自己的上限，避免一页无限膨胀。
+     */
     const apiResourceLimit = (): number => Math.max(resourceLimit() * 4, 2000);
+    const apiHighValueLimit = (): number => Math.max(resourceLimit() * 8, 8000);
+    const apiNoiseLimit = (): number => apiResourceLimit();
     const apiCapReached = (): boolean => reportedApiCount >= apiResourceLimit();
+    const isHighValueResource = (item: ResourceMessagePayload): boolean => {
+      if (
+        item.type === "video" ||
+        item.type === "audio" ||
+        item.type === "stream" ||
+        item.type === "document" ||
+        item.type === "archive" ||
+        item.type === "executable" ||
+        item.type === "torrent" ||
+        item.type === "subtitle" ||
+        item.type === "magnet"
+      ) {
+        return true;
+      }
+      if (item.type !== "image") return false;
+      // 图片只把原图 / 大图当高价值：X 的 name=orig、其它站点的原图路径。
+      return /[?&]name=orig(?:[&#]|$)/i.test(item.url) ||
+        /(?:^|[/_.-])(?:original|orig|full|raw)(?:[/_.-]|$)/i.test(item.url) ||
+        /\.(?:png|webp|tiff?)(?:[?#]|$)/i.test(item.url);
+    };
     let queue: ResourceMessagePayload[] = [];
     let flushTimer: number | undefined;
 
@@ -203,6 +233,9 @@ export default defineContentScript({
         const fromDom = item.detectedBy === "dom-scan" || item.detectedBy === "mutation-observer";
         if (fromDom && domCapReached()) continue;
         if (!fromDom && apiCapReached()) continue;
+        const highValue = isHighValueResource(item);
+        if (!fromDom && highValue && reportedHighValueApiCount >= apiHighValueLimit()) continue;
+        if (!fromDom && !highValue && reportedNoiseApiCount >= apiNoiseLimit()) continue;
         const r = item.type === "image" ? { ...item, url: upgradeXImageUrl(item.url) } : item;
         if (reportedUrls.has(r.url)) continue;
         reportedUrls.add(r.url);
@@ -215,6 +248,10 @@ export default defineContentScript({
         queue.push(r);
         if (fromDom) reportedDomCount++;
         else reportedApiCount++;
+        if (!fromDom) {
+          if (highValue) reportedHighValueApiCount++;
+          else reportedNoiseApiCount++;
+        }
       }
       if (queue.length > 0 && flushTimer === undefined) {
         flushTimer = window.setTimeout(flushReports, REPORT_BATCH_MS);
@@ -347,9 +384,10 @@ export default defineContentScript({
        */
       function scanInlineResources(): void {
         if (!sniffActive()) return;
-        const found: ResourceMessagePayload[] = [];
+        const highValue: ResourceMessagePayload[] = [];
+        const lowValue: ResourceMessagePayload[] = [];
         const seen = new Set<string>();
-        const batchLimit = Math.max(120, Math.min(apiResourceLimit(), 5000));
+        const batchLimit = Math.max(120, Math.min(apiHighValueLimit(), 5000));
         const xSite = X_SITE_HOST.test(location.hostname);
         for (const script of document.scripts) {
           // 外链 bundle 体量大且噪声多，只扫内联脚本 / JSON 状态。
@@ -388,12 +426,15 @@ export default defineContentScript({
               : /\.mpd(?:[?#]|$)/i.test(url)
                 ? "application/dash+xml"
                 : undefined;
-            found.push({ url, type, mimeType, detectedBy: "api-scan" });
-            if (found.length >= batchLimit) break;
+            const entry: ResourceMessagePayload = { url, type, mimeType, detectedBy: "api-scan" };
+            if (isHighValueResource(entry)) highValue.push(entry);
+            else lowValue.push(entry);
           }
-          if (found.length >= batchLimit) break;
           inlineScriptSignatures.set(script, signature);
         }
+        // 高价值资源先上报，且不受低价值数量影响：长信息流里的头像 / 缩略图再多，
+        // 也不能把后面的完整视频、清单、原图和文档挤出单次扫描批次。
+        const found = [...highValue, ...lowValue].slice(0, batchLimit);
         if (found.length > 0) reportResources(found);
       }
 
@@ -548,6 +589,8 @@ export default defineContentScript({
         resetForNavigation(): void {
           reportedDomCount = 0;
           reportedApiCount = 0;
+          reportedHighValueApiCount = 0;
+          reportedNoiseApiCount = 0;
           seenDomHits.clear();
           inlineDashSignature = "";
           inlineScriptSignatures = new WeakMap<HTMLScriptElement, string>();

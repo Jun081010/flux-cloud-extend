@@ -238,13 +238,54 @@ describe("extractXTimelineResources", () => {
 
   test("结构化遍历有节点预算，超大输入不会继续下钻", () => {
     const root = {
-      entries: Array.from({ length: 21_000 }, () => ({ text: "x" })),
+      entries: Array.from({ length: 260_000 }, () => ({ text: "x" })),
       late: {
         extended_entities: { media: [{ media_url_https: "https://pbs.twimg.com/media/late?format=jpg" }] },
       },
     };
 
     expect(extractXTimelineResources(root)).toEqual([]);
+  });
+
+  test("链接卡片与 unified_card 里的原图和视频也能提取", () => {
+    const root = {
+      card: {
+        binding_values: {
+          thumbnail_image: {
+            image: {
+              url: "https://pbs.twimg.com/card_img/123/thumb?format=jpg&name=small",
+            },
+          },
+          player_stream: {
+            video: {
+              variants: [
+                { url: "https://video.twimg.com/amplify_video/456/pl/card.m3u8?tag=1" },
+                { url: "https://video.twimg.com/amplify_video/456/vid/avc1/0/0/init.mp4" },
+              ],
+            },
+          },
+        },
+      },
+      unified_card: {
+        media_entities: {
+          "1": {
+            media_url_https: "https://pbs.twimg.com/media/CardPhoto?format=jpg&name=small",
+            video_info: {
+              variants: [
+                { url: "https://video.twimg.com/amplify_video/789/vid/avc1/1280x720/full.mp4" },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    expect(extractXTimelineResources(root)).toEqual([
+      "https://pbs.twimg.com/card_img/123/thumb?format=jpg&name=orig",
+      "https://video.twimg.com/amplify_video/456/pl/card.m3u8?tag=1",
+      "https://pbs.twimg.com/media/CardPhoto?format=jpg&name=orig",
+      "https://video.twimg.com/amplify_video/789/vid/avc1/1280x720/full.mp4",
+    ]);
   });
 });
 

@@ -32,16 +32,17 @@ const X_VIDEO_ID_PATH = /\/(?:amplify_video|ext_tw_video|tweet_video)\/([A-Za-z0
 const X_INIT_SEGMENT_PATH =
   /^\/(?:amplify_video|ext_tw_video|tweet_video)\/[^/]+\/(?:vid|aud)\/[^/]+\/0\/0(?:\/\d{2,5}x\d{2,5})?\/[^/]+\.mp4$/i;
 
-const MAX_X_EXTRACT_DEPTH = 20;
-const MAX_X_EXTRACT_NODES = 20_000;
-const MAX_X_EXTRACT_RESULTS = 500;
+const MAX_X_EXTRACT_DEPTH = 24;
+const MAX_X_EXTRACT_NODES = 250_000;
+const MAX_X_EXTRACT_RESULTS = 2_000;
 const MAX_X_URL_LENGTH = 4_096;
 const MAX_X_TEXT_CHARS = 32 * 1024 * 1024;
 const X_TEXT_WINDOW_CHARS = 2 * 1024 * 1024;
 const X_TEXT_WINDOW_OVERLAP = 64 * 1024;
 const X_TEXT_URL_PATTERN =
   /https?:\/\/(?:pbs|video)\.twimg\.com[^\s"'<>`\\]+/gi;
-const X_POST_IMAGE_PATH = /^\/media\/[^/]+\/?$/;
+const X_POST_IMAGE_PATH =
+  /^\/(?:media|card_img\/[^/]+|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\/[^/]+(?:\/img\/[^/]+)?\/?$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -98,6 +99,13 @@ function collectXMediaEntry(
   const normalizedImage = imageUrl && normalizeXPostImageUrl(imageUrl);
   if (normalizedImage) found.add(normalizedImage);
 
+  // 链接卡片 / 部分视频条目只带缩略图字段，不带 media_url_https。
+  const thumbnailUrl = resolveXUrl(entry.media_url, baseUrl) ||
+    resolveXUrl(entry.preview_image_url, baseUrl) ||
+    resolveXUrl(entry.thumbnail_url, baseUrl);
+  const normalizedThumb = thumbnailUrl && normalizeXPostImageUrl(thumbnailUrl);
+  if (normalizedThumb) found.add(normalizedThumb);
+
   const videoInfo = entry.video_info;
   if (!isRecord(videoInfo) || !Array.isArray(videoInfo.variants)) return;
   for (const variant of videoInfo.variants) {
@@ -119,6 +127,63 @@ function collectXMediaContainer(
   for (const entry of value.media) {
     if (found.size >= MAX_X_EXTRACT_RESULTS) return;
     collectXMediaEntry(entry, baseUrl, found);
+  }
+}
+
+/**
+ * 收集链接卡片里的图片与视频。
+ *
+ * X 的外链预览（`card` / `unified_card`）不放在 `entities.media` 里：图片在
+ * `media_entities` 或 `image.image_url`，视频在 `video.variants[].url` 或
+ * `video_info.variants[].url`。时间线 / 搜索结果里这类卡片很多，不打开帖子时
+ * 之前完全抓不到。
+ */
+function collectXCardResources(
+  value: unknown,
+  baseUrl: string | undefined,
+  found: Set<string>,
+): void {
+  if (!isRecord(value) || found.size >= MAX_X_EXTRACT_RESULTS) return;
+
+  const card = value.card;
+  if (isRecord(card)) {
+    const bindingValues = card.binding_values;
+    if (isRecord(bindingValues)) {
+      for (const binding of Object.values(bindingValues)) {
+        if (!isRecord(binding)) continue;
+        const image = isRecord(binding.image) ? binding.image : null;
+        const imageUrl = resolveXUrl(
+          (image && (image.url || image.original_url)) || binding.image_url || binding.thumbnail_url,
+          baseUrl,
+        );
+        const normalized = imageUrl && normalizeXPostImageUrl(imageUrl);
+        if (normalized) found.add(normalized);
+
+        const video = isRecord(binding.video) ? binding.video : null;
+        const variants = video && Array.isArray(video.variants)
+          ? video.variants
+          : isRecord(binding.video_info) && Array.isArray(binding.video_info.variants)
+            ? binding.video_info.variants
+            : [];
+        for (const variant of variants) {
+          if (found.size >= MAX_X_EXTRACT_RESULTS) return;
+          if (!isRecord(variant)) continue;
+          const videoUrl = resolveXUrl(variant.url, baseUrl);
+          if (videoUrl && isCompleteXMediaUrl(videoUrl.href)) found.add(videoUrl.href);
+        }
+      }
+    }
+  }
+
+  const unified = value.unified_card;
+  if (isRecord(unified)) {
+    const mediaEntities = isRecord(unified.media_entities) ? unified.media_entities : null;
+    if (mediaEntities) {
+      for (const entity of Object.values(mediaEntities)) {
+        if (found.size >= MAX_X_EXTRACT_RESULTS) return;
+        collectXMediaEntry(entity, baseUrl, found);
+      }
+    }
   }
 }
 
@@ -198,6 +263,7 @@ export function extractXTimelineResources(
 
     collectXMediaContainer(value.extended_entities, baseUrl, found);
     collectXMediaContainer(value.entities, baseUrl, found);
+    collectXCardResources(value, baseUrl, found);
 
     for (const key in value) {
       if (!Object.prototype.hasOwnProperty.call(value, key)) continue;

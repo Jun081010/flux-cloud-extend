@@ -66,7 +66,7 @@ function createHarness({ resolverError, signError, unavailable = false, linkErro
           return JSON.stringify({
             errno: 0,
             list: [
-              { fs_id: 225769319988647, server_filename: "sample.pdf", size: 235492201, isdir: 0, path: "/sample.pdf" },
+              { fs_id: 225769319988647, server_filename: "sample.pdf", size: 235492201, isdir: directory ? 1 : 0, path: "/sample.pdf" },
               { fs_id: 123, server_filename: "another.pdf", size: 1234, isdir: 0, path: "/another.pdf" },
             ],
           });
@@ -116,6 +116,7 @@ function createHarness({ resolverError, signError, unavailable = false, linkErro
       scope,
     );
     fakeWindow.__FLUXDOWN_BAIDU_RESOLVE__ = id => scope.resolver.resolvePanelFile(id);
+    fakeWindow.__FLUXDOWN_BAIDU_LIST__ = dir => scope.resolver.fluxdownShareList(dir || "");
   }
   vm.runInContext(readFileSync(pageFile, "utf8"), scope, { filename: "baidu-page.js" });
 
@@ -203,7 +204,15 @@ async function testSelectedPdfUsesSharedResolver() {
 async function testUnavailableResolverAndInvalidTargets() {
   const id = "225769319988647";
   const unavailable = createHarness({ unavailable: true });
-  assert.match((await unavailable.fakeWindow.__FLUXDOWN_BAIDU_PAGE__.download(id)).error, /下载助手尚未就绪/);
+  const noBridge = await unavailable.fakeWindow.__FLUXDOWN_BAIDU_PAGE__.list();
+  assert.equal(noBridge.ok, false, "bridge missing must not fall back to Vue component tree");
+  assert.match(noBridge.error, /接口尚未就绪/, "bridge missing must report a Chinese readiness error");
+  assert.equal(
+    (noBridge.items || []).some(item => item.name === "analytics.pdf"),
+    false,
+    "page static resources must never be reported as share files",
+  );
+  assert.match((await unavailable.fakeWindow.__FLUXDOWN_BAIDU_PAGE__.download(id)).error, /尚未就绪/);
   const directory = createHarness({ directory: true });
   assert.equal((await directory.fakeWindow.__FLUXDOWN_BAIDU_PAGE__.download(id)).ok, false);
   assert.equal((await directory.fakeWindow.__FLUXDOWN_BAIDU_PAGE__.download("999")).ok, false);

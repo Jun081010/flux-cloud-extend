@@ -71,6 +71,31 @@ type PikPakOutcome = {
  * 这类错误统一改成可操作的提示，并提供一键刷新。
  */
 const STALE_CONTEXT_PATTERN = /Extension context invalidated|Receiving end does not exist|message port closed|扩展已更新|桥接已失效/i;
+/**
+ * 下载发送失败时，background 会把底层原因原样放在 message 里（如 port disconnected）。
+ * 面板 toast 直接展示这些 message 会让用户看到英文底层错误，这里统一翻成可操作中文。
+ * 注意：不确定是否送达的失败不能自动重发，只提示去任务列表确认，避免重复下载。
+ */
+const DELIVERY_UNCERTAIN_TEXT =
+  "下载桥已断开或响应超时，任务是否送达无法确认。为避免重复任务，本次未自动重发；请检查 FluxDown 任务列表后再手动重试。";
+
+function normalizeUserFacingError(value: unknown): string {
+  const text = value instanceof Error ? value.message : typeof value === "string" ? value : "";
+  if (!text) return "";
+  const lower = text.toLowerCase();
+  if (
+    lower === "port disconnected" ||
+    lower === "native_delivery_uncertain_port_disconnected" ||
+    lower === "native_delivery_uncertain_timeout" ||
+    lower === "native_delivery_uncertain_app_not_running" ||
+    /^native_delivery_uncertain_/.test(lower) ||
+    lower === "timeout" ||
+    lower === "app_not_running"
+  ) {
+    return DELIVERY_UNCERTAIN_TEXT;
+  }
+  return normalizeCloudError(text);
+}
 
 function normalizeCloudError(value: unknown): string {
   const text = value instanceof Error ? value.message : typeof value === "string" ? value : "";
@@ -620,7 +645,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     const sendUrls = async (url: string) => {
       const res = await sendAction({ action: "downloadUrls", urls: [url], referrer: location.href }).catch(() => null);
       if (res?.success) showToast(t("list.sent"), "success");
-      else showToast(res?.message || t("list.sendFailed"), "error");
+      else showToast(normalizeUserFacingError(res?.message) || t("list.sendFailed"), "error");
       return !!res?.success;
     };
     if (target.kind === "share") {
@@ -639,7 +664,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
         );
       } else {
         const detail = res?.message && res.message !== "not a cloud share url" ? res.message : "";
-        showToast(detail || t("float.shareOpenFailed"), "error");
+        showToast(normalizeUserFacingError(detail) || t("float.shareOpenFailed"), "error");
       }
       return !!res?.ok;
     }
@@ -658,7 +683,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
         variantId: mediaCandidate.variantId ?? undefined,
       }).catch(() => null);
       if (res?.success) showToast(t("list.sent"), "success");
-      else showToast(res?.message || t("list.sendFailed"), "error");
+      else showToast(normalizeUserFacingError(res?.message) || t("list.sendFailed"), "error");
       return !!res?.success;
     }
     if (direct) {
@@ -682,7 +707,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       variantId: picked.variantId ?? undefined,
     }).catch(() => null);
     if (res?.success) showToast(t("list.sent"), "success");
-    else showToast(res?.message || t("list.sendFailed"), "error");
+    else showToast(normalizeUserFacingError(res?.message) || t("list.sendFailed"), "error");
     return !!res?.success;
   };
 
@@ -692,7 +717,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     if (res?.ok) {
       showToast(cloudShareAuto ? t("float.shareOpenedNoCode") : t("panel.cloudShareOpenedManual"), "success");
     } else {
-      showToast(res?.message || t("float.shareOpenFailed"), "error");
+    showToast(normalizeUserFacingError(res?.message) || t("float.shareOpenFailed"), "error");
     }
   };
 
