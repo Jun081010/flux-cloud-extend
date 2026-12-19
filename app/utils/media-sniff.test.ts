@@ -3,7 +3,10 @@ import {
   isHttpUrl,
   isSkippableCt,
   looksLikeJson,
+  scanInlineScriptUrls,
   scanForMediaUrls,
+  scanForSniffUrls,
+  scanTextForSniffUrls,
   sniffManifestMagic,
 } from "./media-sniff";
 
@@ -204,5 +207,151 @@ describe("scanForMediaUrls", () => {
       );
     }).not.toThrow();
     expect(result).toEqual(["https://x/b.mp4"]);
+  });
+});
+
+describe("scanForSniffUrls", () => {
+  test("收图片、文档、压缩包等未打开也能下载的完整资源，仍排除无法分类的字符串", () => {
+    const result = scanForSniffUrls(
+      {
+        image: "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+        pdf: "https://cdn.example.com/books/book.pdf",
+        archive: "https://cdn.example.com/releases/tool.zip",
+        unknown: "https://api.example.com/items/123",
+        bare: "book.pdf",
+      },
+      "https://example.com/",
+    );
+    expect(result).toEqual([
+      "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+      "https://cdn.example.com/books/book.pdf",
+      "https://cdn.example.com/releases/tool.zip",
+    ]);
+  });
+
+  test("解析相对路径并保持去重", () => {
+    const result = scanForSniffUrls(
+      {
+        a: "/images/photo.jpg",
+        b: "docs/manual.pdf",
+        c: "/images/photo.jpg",
+      },
+      "https://example.com/posts/1",
+    );
+    expect(result).toEqual([
+      "https://example.com/images/photo.jpg",
+      "https://example.com/posts/docs/manual.pdf",
+    ]);
+  });
+});
+
+describe("scanTextForSniffUrls", () => {
+  test("从截断 JSON 的转义文本中提取视频、清单、原图和文件 URL", () => {
+    const text =
+      '{"items":[{"video":"https:\\/\\/video.twimg.com\\/amplify_video\\/123\\/pl\\/main.m3u8?tag=1","' +
+      'image":"https:\\u002F\\u002Fpbs.twimg.com\\u002Fmedia\\u002Fabc?format=jpg\\u0026name=orig"},' +
+      '{"file":"https:\\/\\/cdn.example.com\\/manual.pdf"}],"truncated":';
+    expect(scanTextForSniffUrls(text, "https://x.com/home")).toEqual([
+      "https://video.twimg.com/amplify_video/123/pl/main.m3u8?tag=1",
+      "https://pbs.twimg.com/media/abc?format=jpg&name=orig",
+      "https://cdn.example.com/manual.pdf",
+    ]);
+  });
+
+  test("普通网页文本里的无法分类 API 地址不会进入资源列表", () => {
+    const text = '{"next":"https:\\/\\/api.example.com\\/v2\\/timeline?cursor=1"}';
+    expect(scanTextForSniffUrls(text, "https://x.com/home")).toEqual([]);
+  });
+
+  test("超过旧 512KB 预算的真实资源仍能扫到", () => {
+    const padding = "x".repeat(700 * 1024);
+    const text = `${padding} "https://cdn.example.com/books/manual.pdf"`;
+    expect(scanTextForSniffUrls(text, "https://x.com/home")).toEqual([
+      "https://cdn.example.com/books/manual.pdf",
+    ]);
+  });
+});
+
+describe("scanInlineScriptUrls", () => {
+  test("X 时间线内联 JSON 未打开帖子也能取出视频、清单与不同规格图片", () => {
+    const payload = {
+      data: {
+        timeline: {
+          instructions: [
+            {
+              entries: [
+                {
+                  content: {
+                    tweet: {
+                      legacy: {
+                        extended_entities: {
+                          media: [
+                            {
+                              media_url_https:
+                                "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=small",
+                              video_info: {
+                                variants: [
+                                  {
+                                    content_type: "application/x-mpegURL",
+                                    url: "https://video.twimg.com/amplify_video/123/pl/main.m3u8?tag=1",
+                                  },
+                                  {
+                                    content_type: "video/mp4",
+                                    url: "https://video.twimg.com/amplify_video/123/vid/avc1/960x720/abc.mp4",
+                                  },
+                                ],
+                              },
+                            },
+                            {
+                              media_url_https:
+                                "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    expect(
+      scanInlineScriptUrls(JSON.stringify(payload), "application/json", "https://x.com/home"),
+    ).toEqual([
+      "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=small",
+      "https://video.twimg.com/amplify_video/123/pl/main.m3u8?tag=1",
+      "https://video.twimg.com/amplify_video/123/vid/avc1/960x720/abc.mp4",
+      "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+    ]);
+  });
+
+  test("JS 初始状态里的转义 URL 与文档链接可被提取", () => {
+    const text =
+      'window.__STATE__={"image":"https:\\u002F\\u002Fpbs.twimg.com\\u002Fmedia\\u002Fabc?format=jpg\\u0026name=orig",' +
+      '"file":"https:\\/\\/cdn.example.com\\/manual.pdf"};';
+    expect(scanInlineScriptUrls(text, "text/javascript", "https://x.com/home")).toEqual([
+      "https://pbs.twimg.com/media/abc?format=jpg&name=orig",
+      "https://cdn.example.com/manual.pdf",
+    ]);
+  });
+
+  test("超过旧 4MB 上限的内联状态仍能提取末尾资源", () => {
+    const filler = "x".repeat(4 * 1024 * 1024 + 1024);
+    const text = `window.__STATE__={"blob":"${filler}","video":"https:\\/\\/video.twimg.com\\/amplify_video\\/9\\/pl\\/late.m3u8"};`;
+    expect(scanInlineScriptUrls(text, "text/javascript", "https://x.com/home")).toEqual([
+      "https://video.twimg.com/amplify_video/9/pl/late.m3u8",
+    ]);
+  });
+
+  test("分窗文本扫描不会在旧 2MB 边界处丢掉后续图片和文件", () => {
+    const filler = "a".repeat(2 * 1024 * 1024 + 256);
+    const text = `{"pad":"${filler}","image":"https:\\/\\/pbs.twimg.com\\/media\\/late?format=jpg&name=orig","file":"https:\\/\\/cdn.example.com\\/late.zip"}`;
+    expect(scanTextForSniffUrls(text, "https://x.com/home")).toEqual([
+      "https://pbs.twimg.com/media/late?format=jpg&name=orig",
+      "https://cdn.example.com/late.zip",
+    ]);
   });
 });

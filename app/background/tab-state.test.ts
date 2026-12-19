@@ -166,4 +166,34 @@ describe("嵌入 PDF 入库", () => {
       ["https://x.com/api/v1/files/42/content", "document", "high"],
     ]);
   });
+
+  test("X 图片入库前升级到 orig，缩略图与原图合并为同一条", () => {
+    const tab = nextTab++;
+    ingestResources(tab, "https://x.com/user/status/1", [
+      {
+        url: "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=small",
+        type: "image",
+        size: 120_000,
+        detectedBy: "webRequest",
+      },
+      {
+        url: "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+        type: "image",
+        size: 1_500_000,
+        detectedBy: "webRequest",
+      },
+      {
+        url: "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+        type: "image",
+        size: 300_000,
+        detectedBy: "webRequest",
+      },
+    ]);
+    const images = getResources(tab).filter((resource) => resource.type === "image");
+    expect(images).toHaveLength(1);
+    expect(images[0]?.url).toBe(
+      "https://pbs.twimg.com/media/HXVEogqbMAATWOY?format=jpg&name=orig",
+    );
+    expect(images[0]?.size).toBe(1_500_000);
+  });
 });

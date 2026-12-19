@@ -25,7 +25,8 @@ import {
   isHttpUrl,
   isSkippableCt,
   looksLikeJson,
-  scanForMediaUrls,
+  scanForSniffUrls,
+  scanTextForSniffUrls,
   sniffManifestMagic,
 } from "@/utils/media-sniff";
 import { parseHlsPlaylist } from "@/utils/hls-playlist";
@@ -33,7 +34,6 @@ import { isStreamingUrl } from "@/utils/resource-types";
 import {
   EV_CONFIG,
   EV_MEDIA,
-  EV_SHADOW,
   EV_REPORT,
   HOOKS_PROTOCOL,
   decodeDetail,
@@ -79,8 +79,8 @@ function makeHookId(): string {
 
 // 读体预算：仅对「非媒体 CT + 非流 URL + http + 非可跳过 CT + 体积可控」的响应读体，
 // 避免大文件 / 流式响应被 clone-read 强制整体缓冲拖爆内存。
-const MAX_SNIFF_CL = 2 * 1024 * 1024; // Content-Length 门槛：>2MB 不读
-const MAX_SNIFF_READ = 512 * 1024; // 累积读上限：清单 / JSON API 均远小于此
+// X 时间线 GraphQL 响应常有数 MB，门槛太低会让整条列表的视频 / 图片 / 文件全部漏扫。
+const MAX_SNIFF_READ = 16 * 1024 * 1024; // 大时间线 JSON 需要读取足够多的内容，仍保留有界上限
 const MAX_WATCH_BODY = 1024 * 1024; // body watcher 读体上限（超出则放弃，不上报半截 JSON）
 
 const MEDIA_EXT_RE = /\.(?:m4s|ts|mp4|m4a|webm|aac)(?:[?#]|$)/i;
@@ -308,10 +308,16 @@ export function start(): void {
         if (magic === "hls-manifest") emitHlsPlaylist(text, url);
         return;
       }
-      if (text.length <= MAX_SNIFF_CL && looksLikeJson(ct, text)) {
-        const obj: unknown = JSON.parse(text);
-        emitManifest(parseDashJson(obj, url), url);
-        for (const mediaUrl of scanForMediaUrls(obj, url, classify)) notify("json", mediaUrl);
+      if (looksLikeJson(ct, text)) {
+        try {
+          const obj: unknown = JSON.parse(text);
+          emitManifest(parseDashJson(obj, url), url);
+          for (const resourceUrl of scanForSniffUrls(obj, url, classify)) notify("json", resourceUrl);
+          return;
+        } catch {
+          /* JSON 被读体预算截断或站点返回伪 JSON，改走文本级 URL 提取 */
+        }
+        for (const resourceUrl of scanTextForSniffUrls(text, url, classify)) notify("json", resourceUrl);
       }
     } catch {
       /* 嗅探异常绝不冒泡 */
@@ -322,7 +328,7 @@ export function start(): void {
   async function readBounded(
     response: Response,
     maxBytes: number,
-    maxReads: number,
+    maxReads = 8192,
   ): Promise<{ text: string; complete: boolean } | null> {
     const body = response.body;
     if (!body) return null;
@@ -338,8 +344,12 @@ export function start(): void {
           break;
         }
         if (value) {
-          chunks.push(value);
-          total += value.length;
+          const take = Math.min(value.length, maxBytes - total);
+          if (take > 0) {
+            chunks.push(take === value.length ? value : value.subarray(0, take));
+            total += take;
+          }
+          if (total >= maxBytes) break;
         }
       }
     } finally {
@@ -359,7 +369,7 @@ export function start(): void {
   }
 
   async function readBodyAndSniff(response: Response, url: string, ct: string): Promise<void> {
-    const r = await readBounded(response, MAX_SNIFF_READ, 8);
+    const r = await readBounded(response, MAX_SNIFF_READ);
     if (r) sniffTextForMedia(r.text, url, ct, "fetch");
   }
 
@@ -639,19 +649,6 @@ export function start(): void {
     });
   }
 
-  // ===== shadow DOM：通知 ISOLATED 观察新挂的 shadow root 里的媒体元素 =====
-  wrapMethod(Element.prototype, "attachShadow", (orig) =>
-    function (this: Element, ...args: unknown[]) {
-      const root = orig.apply(this, args);
-      try {
-        // 未连接的宿主（构造函数里 attach）由 ISOLATED 的 MutationObserver 在插入时发现
-        if (this.isConnected) this.dispatchEvent(new CustomEvent(EV_SHADOW, { bubbles: true, composed: true, detail: "" }));
-      } catch {
-        /* 通知失败无妨 */
-      }
-      return root;
-    });
-
   // ===== fetch =====
 
   const originalFetch = window.fetch;
@@ -695,7 +692,7 @@ export function start(): void {
         notify("fetch", finalUrl, ct || streamMime(finalUrl));
       }
       // 清单 / JSON 内嵌媒体 URL 深扫
-      if (shouldReadBodyForSniff(ct, finalUrl) && (cl === undefined || cl <= MAX_SNIFF_CL)) {
+      if (shouldReadBodyForSniff(ct, finalUrl)) {
         sniffClone = response.clone();
       }
       // 声明式 body watcher（如蓝奏云 /ajaxm.php）
@@ -711,7 +708,7 @@ export function start(): void {
     if (sniffClone) readBodyAndSniff(sniffClone, finalUrl, ct).catch(() => {});
     if (watchClone) {
       const watchedUrl = requestUrl || finalUrl;
-      readBounded(watchClone, MAX_WATCH_BODY, 64)
+      readBounded(watchClone, MAX_WATCH_BODY)
         .then((r) => {
           if (r?.complete) reportBody(watchedUrl, ids, r.text);
         })
@@ -781,7 +778,7 @@ export function start(): void {
           sniffTextForMedia(this.responseText, responseUrl, ct, "xhr");
         } else if (rt === "json" && this.response && typeof this.response === "object") {
           emitManifest(parseDashJson(this.response, responseUrl), responseUrl);
-          for (const mediaUrl of scanForMediaUrls(this.response, responseUrl, classify)) notify("json", mediaUrl);
+          for (const resourceUrl of scanForSniffUrls(this.response, responseUrl, classify)) notify("json", resourceUrl);
         } else if (rt === "arraybuffer" && this.response instanceof ArrayBuffer) {
           const prefix = new Uint8Array(this.response).subarray(0, 512);
           const magic = sniffManifestMagic(new TextDecoder().decode(prefix));

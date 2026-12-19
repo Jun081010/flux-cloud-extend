@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   extractPikPakCredentials,
   handlePikPakPageCore as handlePikPakPage,
+  pikPakCreateClient,
   setPikPakAdapterDeps,
   setPikPakAdapterDownload,
 } from "./pikpak-core";
@@ -24,6 +25,41 @@ setPikPakAdapterDeps({
 setPikPakAdapterDownload(async () => ({ success: true, sent: 0, failed: 0 }));
 
 describe("PikPak background adapter", () => {
+  test("lazy production client awaits initialization before invoking a method", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls.push(url);
+      if (url.includes("/v1/shield/captcha/init")) {
+        return new Response(JSON.stringify({
+          captcha_token: "captcha-token",
+          expires_in: 3600,
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({
+        share_status: "OK",
+        pass_code_token: "pass-token",
+      }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      const client = pikPakCreateClient(undefined);
+      await expect(client.getShareInfo({ shareId: "share-1" })).resolves.toMatchObject({
+        share_status: "OK",
+        pass_code_token: "pass-token",
+      });
+      expect(calls.some((url) => url.includes("/drive/v1/share?"))).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("rejects non-top frames and non-PikPak pages", async () => {
     await expect(handlePikPakPage({ op: "status" }, { ...sender("https://mypikpak.com/s/abc"), frameId: 1 } as Sender))
       .resolves.toMatchObject({ ok: false, error: "top frame required" });

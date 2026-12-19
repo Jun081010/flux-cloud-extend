@@ -13,6 +13,7 @@ import type { DashManifest } from "@/utils/dash-manifest";
 import { isManifestUrl, type DashManifestEntry } from "@/utils/media-candidates";
 import type { HlsPlaylistEntry, HlsPlaylistInfo } from "@/utils/hls-playlist";
 import { extractFilenameFromUrl } from "@/utils/resource-types";
+import { upgradeXImageUrl } from "@/utils/x-image";
 import type {
   ConfidenceLevel,
   DetectedResource,
@@ -446,7 +447,9 @@ function mergeResource(
     existing.filename = incoming.filename;
     changed = true;
   }
-  if (existing.size <= 0 && incoming.size && incoming.size > 0) {
+  // 大小只升不降：同一 URL 先以缩略图 / 截断响应入库、后拿到原图 / 完整响应的大小时要更新；
+  // 后续 206 分段等更小的已知大小不回写，避免把完整文件大小覆盖成分段长度。
+  if (incoming.size && incoming.size > existing.size) {
     existing.size = incoming.size;
     changed = true;
   }
@@ -527,7 +530,14 @@ export function ingestResources(
   let added = 0;
   let changed = false;
 
-  for (const payload of payloads) {
+  for (const originalPayload of payloads) {
+    // X 的页面/API 通常先给 name=small / name=900x900 缩略图。必须在忽略规则、去重和入库前
+    // 统一升级成 name=orig，否则缩略图会占住列表，真正的原图又因 URL 不同无法合并。
+    const normalizedUrl = upgradeXImageUrl(originalPayload.url);
+    const payload =
+      normalizedUrl === originalPayload.url
+        ? originalPayload
+        : { ...originalPayload, url: normalizedUrl };
     const url = payload.url;
     if (!url || url.startsWith("blob:") || url.startsWith("data:")) continue;
     const effectivePageUrl = payload.pageUrl || pageUrl || state.pageUrl;

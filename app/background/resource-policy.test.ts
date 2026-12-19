@@ -60,9 +60,12 @@ describe("isWorthShowing", () => {
     expect(isWorthShowing(resource({ type: "other", size: 1024, isAttachment: true }))).toBe(true);
   });
 
-  test("只在 API JSON 里出现过的地址为 low，被页面真正请求后按大小重新评估", () => {
-    expect(computeConfidence("stream", -1, "api-scan")).toBe("low");
-    expect(computeConfidence("archive", -1, "api-scan")).toBe("low");
+  test("API JSON 中已明确分类的资源默认可见，无法归类的仍为 low", () => {
+    expect(computeConfidence("stream", -1, "api-scan")).toBe("medium");
+    expect(computeConfidence("archive", -1, "api-scan")).toBe("medium");
+    expect(computeConfidence("image", -1, "api-scan")).toBe("medium");
+    expect(computeConfidence("document", -1, "api-scan")).toBe("medium");
+    expect(computeConfidence("other", -1, "api-scan")).toBe("low");
     expect(computeConfidence("archive", -1, "fetch-intercept")).toBe("medium");
   });
 

@@ -37,7 +37,8 @@ import { compileBundled, createClassifier } from "@/rules/engine";
 import { createFloatButton, type FloatButtonController } from "@/ui/features/FloatButton";
 import { createDownloadNotice } from "@/ui/features/DownloadNotice";
 import { normalizeDashManifest, parseDashManifestText } from "@/utils/dash-manifest";
-import { isHttpUrl } from "@/utils/media-sniff";
+import { isHttpUrl, scanInlineScriptUrls } from "@/utils/media-sniff";
+import { scanShadowResources } from "@/utils/shadow-scan";
 import { installErrorCapture } from "@/utils/error-log";
 import { sendAction } from "@/utils/messaging";
 import { isPageChange } from "@/utils/page-nav";
@@ -50,6 +51,8 @@ const MUTATION_FLUSH_DELAY_MS = 200;
 const DOM_RULE_THROTTLE_MS = 1000;
 /** Performance 资源条目的补充扫描周期（清单常在点播放后才出现）。 */
 const PERFORMANCE_POLL_MS = 3000;
+/** Shadow DOM 低频补扫周期（页面可能在任意时刻给已连接元素挂 shadow root）。 */
+const SHADOW_POLL_MS = 4000;
 /** 播放清单文件名（HLS / DASH）；不看 initiatorType，fetch/XHR 拉取的也要收。 */
 const MANIFEST_NAME = /\.(?:m3u8|mpd)(?:[?#]|$)/i;
 /** 等钩子握手应答的时间；超时视为协议 0 的旧钩子（不应答但事件照常）。 */
@@ -109,15 +112,17 @@ export default defineContentScript({
 
   async main(ctx) {
     const top = isTopFrame();
-    // 同一扩展实例的内容脚本共享本帧的 ISOLATED 全局。补注入（background/probe.ts）是 allFrames 的，
-    // 会命中已有存活 sensor 的子帧（扩展更新后新建的 iframe 已由声明式注入）；WXT 只在顶层帧淘汰旧实例，
-    // 子帧里由这里保证只有一个存活的 sensor。旧扩展实例留下的探针在其上下文失效后返回 false。
+    // 同一扩展实例的内容脚本共享本帧的 ISOLATED 全局。顶层恢复后会再做一次 allFrames 的尽力补注入，
+    // 会命中已有存活 sensor 的顶层与子帧；这里统一保证每帧只有一个存活的 sensor。扩展更新后旧实例的
+    // ctx.isInvalid 会返回 true，因此能被新实例替换。
     const shared = globalThis as { __fluxdownSensorAlive?: () => boolean };
-    if (!top && shared.__fluxdownSensorAlive?.() === true) return;
+    if (shared.__fluxdownSensorAlive?.() === true) return;
     shared.__fluxdownSensorAlive = () => !ctx.isInvalid;
     installErrorCapture("content");
     // 收到 PageConfig 前用随包规则；之后换成用户实际生效的 classifier。
     let classify = compileBundled().classify;
+    /** classifier 变更代数：内联脚本扫描的签名包含它，设置变化后会重扫已扫过的脚本。 */
+    let classifyGeneration = 0;
 
     let config: PageConfig | null = null;
     const sniffImages = (): boolean => config?.sniffImages === true;
@@ -206,12 +211,13 @@ export default defineContentScript({
       const scannedScripts = new WeakSet<HTMLScriptElement>();
       const seenDomHits = new Set<string>();
       let observing = false;
+      let shadowTimer: number | undefined;
       let loadListening = false;
       let handle: number | undefined;
       let idle = false;
       let inlineDashSignature = "";
       let inlineDashTimer: number | undefined;
-      let scannedHlsScripts = new WeakSet<HTMLScriptElement>();
+      let inlineScriptSignatures = new WeakMap<HTMLScriptElement, string>();
       let domRuleTimer: number | undefined;
       let domRuleLast = 0;
       let perfTimer: number | undefined;
@@ -301,45 +307,58 @@ export default defineContentScript({
         inlineDashTimer = window.setTimeout(() => {
           inlineDashTimer = undefined;
           scanInlineDash();
-          scanInlineHls();
+          scanInlineResources();
         }, 0);
       }
 
       /**
-       * 补扫页面内嵌 JSON 里的 m3u8 地址。
+       * 补扫页面内联脚本 / JSON 状态里的完整可下载资源。
        *
-       * X / Twitter 等站点把 `video_info.variants[].url` 写进内联脚本；播放器用
-       * fetch/XHR 拉清单时，钩子若晚注入就会漏掉，页面上只剩 .m4s 分片。这里
-       * 只提取清单 URL、不读正文，作为只读证据补报。
+       * X / Twitter 等站点把 `video_info.variants[].url`、图片地址（不同 name 规格）、
+       * 文档 / 压缩包链接写进内联脚本；不打开帖子时钩子可能晚注入或响应体过大被跳过。
+       * 这里用脚本内容签名缓存，内容或 classifier 变化时重扫，只上报可分类的完整资源。
        */
-      function scanInlineHls(): void {
+      function scanInlineResources(): void {
         if (!sniffActive()) return;
-        const urls = new Set<string>();
+        const found: ResourceMessagePayload[] = [];
+        const seen = new Set<string>();
+        const batchLimit = Math.max(120, Math.min(resourceLimit(), 2000));
         for (const script of document.scripts) {
-          if (scannedHlsScripts.has(script)) continue;
-          scannedHlsScripts.add(script);
+          // 外链 bundle 体量大且噪声多，只扫内联脚本 / JSON 状态。
+          if (script.src) continue;
           const text = script.textContent || "";
-          if (!text || !text.includes("m3u8")) continue;
-          // JSON 里通常是 `https:\/\/…` 或 `\u002F` 转义。
-          const decoded = text
-            .replace(/\\\//g, "/")
-            .replace(/\\u002[fF]/g, "/");
-          for (const match of decoded.matchAll(/https?:\/\/[^"'\s<>\\]+?\.m3u8(?:\?[^"'\s<>\\]*)?/gi)) {
-            const url = match[0];
-            if (isHttpUrl(url)) urls.add(url);
-            if (urls.size >= 40) break;
+          if (!text || text.length < 12) continue;
+          let hash = 2166136261;
+          for (let i = 0; i < text.length; i++) {
+            hash ^= text.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
           }
-          if (urls.size >= 40) break;
+          const signature = `${classifyGeneration}:${sniffImages() ? 1 : 0}:${text.length}:${hash >>> 0}`;
+          if (inlineScriptSignatures.get(script) === signature) continue;
+          let urls: string[];
+          try {
+            urls = scanInlineScriptUrls(text, script.type || "", location.href, classify);
+          } catch {
+            continue;
+          }
+          for (const url of urls) {
+            if (seen.has(url) || reportedUrls.has(url)) continue;
+            const type = classify(url);
+            if (type === "other") continue;
+            if (type === "image" && !sniffImages()) continue;
+            seen.add(url);
+            const mimeType = /\.m3u8(?:[?#]|$)/i.test(url)
+              ? "application/vnd.apple.mpegurl"
+              : /\.mpd(?:[?#]|$)/i.test(url)
+                ? "application/dash+xml"
+                : undefined;
+            found.push({ url, type, mimeType, detectedBy: "api-scan" });
+            if (found.length >= batchLimit) break;
+          }
+          if (found.length >= batchLimit) break;
+          inlineScriptSignatures.set(script, signature);
         }
-        if (urls.size === 0) return;
-        reportResources(
-          [...urls].map((url) => ({
-            url,
-            type: "stream" as const,
-            mimeType: "application/vnd.apple.mpegurl",
-            detectedBy: "dom-scan" as const,
-          })),
-        );
+        if (found.length > 0) reportResources(found);
       }
 
       /** 声明式 dom 规则：命中以 domObserved 交给 background 按 emit 模板渲染。 */
@@ -373,6 +392,13 @@ export default defineContentScript({
         if (observing || capReached()) return;
         observing = true;
         observer.observe(document.documentElement, MUTATION_OBSERVER_OPTIONS);
+        if (shadowTimer === undefined) {
+          shadowTimer = window.setInterval(() => {
+            if (!sniffActive()) return;
+            scanShadowDomResources();
+            tracker.rescanShadowRoots();
+          }, SHADOW_POLL_MS);
+        }
       }
 
       /** 懒加载 / srcset 图片在 load / loadedmetadata 之后才能读到 currentSrc，补报一次。 */
@@ -420,6 +446,16 @@ export default defineContentScript({
       }
 
       /**
+       * 扫描 Shadow DOM 里的资源。MAIN world 不再改写 attachShadow（页面非法调用会
+       * 被误记成扩展错误），改由内容脚本低频遍历已有 shadow root 补扫图片 / 视频 / 文件。
+       */
+      function scanShadowDomResources(): void {
+        if (!sniffActive() || capReached()) return;
+        const found = scanShadowResources(document, SCAN_SELECTOR, scanCtx, browser.dom);
+        if (found.length > 0) reportResources(found);
+      }
+
+      /**
        * 清单通常在用户点播放之后才出现，而 `start()` 只扫一次；这里按低频轮询
        * 补齐后到的清单。`reportResources` 按 URL 去重，重复扫描不产生额外上报。
        */
@@ -446,7 +482,8 @@ export default defineContentScript({
           scanPerformanceEntries();
           startPerformancePolling();
           scanInlineDash();
-          scanInlineHls();
+          scanInlineResources();
+          scanShadowDomResources();
           runDomRules();
           listenLoadEvents();
           connect();
@@ -454,6 +491,10 @@ export default defineContentScript({
         stop(): void {
           observer.disconnect();
           observing = false;
+          if (shadowTimer !== undefined) {
+            window.clearInterval(shadowTimer);
+            shadowTimer = undefined;
+          }
           stopPerformancePolling();
           cancelFlush();
           pendingAdded.clear();
@@ -462,13 +503,17 @@ export default defineContentScript({
         disconnect(): void {
           observer.disconnect();
           observing = false;
+          if (shadowTimer !== undefined) {
+            window.clearInterval(shadowTimer);
+            shadowTimer = undefined;
+          }
         },
         /** SPA 路由切换：重置单页计数，必要时重新连接观察（新页面重新计数）。 */
         resetForNavigation(): void {
           reportedCount = 0;
           seenDomHits.clear();
           inlineDashSignature = "";
-          scannedHlsScripts = new WeakSet<HTMLScriptElement>();
+          inlineScriptSignatures = new WeakMap<HTMLScriptElement, string>();
           reportedUrls.clear();
           queue = [];
           window.clearTimeout(flushTimer);
@@ -476,7 +521,8 @@ export default defineContentScript({
           if (sniffActive()) {
             connect();
             scanPerformanceEntries();
-            scanInlineHls();
+            scanInlineResources();
+            scanShadowDomResources();
             scheduleDomRules();
           }
         },
@@ -516,6 +562,7 @@ export default defineContentScript({
       if (Array.isArray(next.classify)) {
         try {
           classify = createClassifier(next.classify);
+          classifyGeneration++;
         } catch {
           /* 形状不对：沿用当前 classifier */
         }
@@ -564,10 +611,14 @@ export default defineContentScript({
       switch (detail.t) {
         case "resource": {
           if (!isHttpUrl(detail.url)) return;
+          const type = classify(detail.url, detail.mime);
+          // classify 按既有契约忽略 requires；图片开关必须在这里按当前设置过滤，
+          // 否则关闭图片嗅探后，API / 内联 JSON 扫到的图片仍会进入资源列表。
+          if (type === "image" && !sniffImages()) return;
           reportResources([
             {
               url: detail.url,
-              type: classify(detail.url, detail.mime),
+              type,
               mimeType: detail.mime,
               size: detail.size,
               detectedBy: detail.via === "xhr" ? "xhr-intercept" : detail.via === "json" ? "api-scan" : "fetch-intercept",

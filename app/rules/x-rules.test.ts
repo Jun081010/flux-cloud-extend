@@ -45,6 +45,12 @@ describe("X / Twitter 官方规则", () => {
     expect(withoutImages.classifyResponse(input(url)).decision).toBe("none");
   });
 
+  test("classify（无响应上下文）也能识别 X 无扩展名图片与播放清单", () => {
+    expect(engine.classify("https://pbs.twimg.com/media/Gabc?format=jpg&name=orig")).toBe("image");
+    expect(engine.classify("https://video.twimg.com/ext_tw_video/1/pu/pl/playlist")).toBe("stream");
+    expect(engine.classify("https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/1280x720/abc")).toBe("video");
+  });
+
   test("负例：非 twimg 域名、非独立路径段、伪装域名不命中 X 规则", () => {
     const noXRule = (url: string) =>
       engine.explainResponse(input(url)).every((hit) => !hit.ref.id.startsWith("official.x."));

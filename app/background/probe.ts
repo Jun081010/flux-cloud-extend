@@ -35,6 +35,25 @@ const timers = new Map<number, ReturnType<typeof setTimeout>>();
 const running = new Set<number>();
 const sessionWaiters = new Map<number, () => void>();
 
+/**
+ * 受限页面 / 坏子帧 / 错误页上补注入失败是预期降级，不是扩展故障；继续写警告会让诊断页
+ * 被「Frame with ID 0 is showing error page」「Cannot access contents」淹没，掩盖真正的异常。
+ */
+function isExpectedInjectionFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /Frame with ID \d+ is showing error page|Cannot access contents of (?:the )?(?:page|frame|url)|Cannot access a chrome|extensions gallery cannot be scripted|No tab with id|The tab was closed|Frame .* was removed|No frame with id|Missing host permission/i.test(
+    message,
+  );
+}
+
+function logInjectionFailure(prefix: string, error: unknown): void {
+  if (isExpectedInjectionFailure(error)) {
+    console.debug(prefix, error instanceof Error ? error.message : error);
+    return;
+  }
+  logWarn(prefix, error);
+}
+
 /** 视图用的基础探测状态（degraded 由视图模型按当前播放元素判定）。 */
 export function probeStateOf(tabId: number): ProbeState {
   if (getSession(tabId, 0)) return "live";
@@ -83,24 +102,55 @@ async function ping(tabId: number): Promise<ProbeReply | null> {
 }
 
 /**
- * 补注入：先注入 MAIN 钩子（已有任何版本的钩子时它自己放弃安装），再注入 sensor，最后注入页内面板
- * （悬浮球，只在顶层帧；它失败不影响探测恢复）。Chrome 与 Firefox（MV3）同用 scripting.executeScript。
+ * 先恢复顶层帧。子帧里只要有一个错误页、沙箱帧或受限帧，`allFrames` 注入就可能整体失败；
+ * 过去这会把顶层 sensor / 面板 / 网盘桥一起拖垮。顶层是本页嗅探和下载入口，必须优先且独立恢复。
  */
-async function inject(tabId: number): Promise<void> {
-  const target = { tabId, allFrames: true };
-  await browser.scripting.executeScript({ target, files: [HOOKS_FILE], world: "MAIN", injectImmediately: true });
-  await browser.scripting.executeScript({ target, files: [SENSOR_FILE], injectImmediately: true });
+async function injectTopFrame(tabId: number): Promise<void> {
+  await browser.scripting.executeScript({
+    target: { tabId, frameIds: [0] },
+    files: [HOOKS_FILE],
+    world: "MAIN",
+    injectImmediately: true,
+  });
+  await browser.scripting.executeScript({
+    target: { tabId, frameIds: [0] },
+    files: [SENSOR_FILE],
+    injectImmediately: true,
+  });
   await browser.scripting
     .executeScript({ target: { tabId, frameIds: [0] }, files: [PANEL_FILE] })
-    .catch((e) => logWarn("[FluxDown] panel reinjection failed:", e));
+    .catch((e) => logInjectionFailure("[FluxDown] panel reinjection skipped:", e));
   // 网盘页面还要重建页面桥：旧 content script 的扩展上下文失效后，
   // 页面里的 LinkSwift 仍会 postMessage，但没有人应答（Extension context invalidated）。
   const tab = await browser.tabs.get(tabId).catch(() => undefined);
   if (tab?.url && isCloudPageUrl(tab.url)) {
     await browser.scripting
       .executeScript({ target: { tabId, frameIds: [0] }, files: [CLOUD_FILE] })
-      .catch((e) => logWarn("[FluxDown] cloud reinjection failed:", e));
+      .catch((e) => logInjectionFailure("[FluxDown] cloud reinjection skipped:", e));
   }
+}
+
+/**
+ * 再尽力补注入子帧。MAIN 钩子自身按文档去重，sensor 也按帧存活状态去重，因此 allFrames 可以包含
+ * 已恢复的顶层帧。任一子帧失败只跳过子帧，不得回滚顶层恢复结果。
+ */
+async function injectChildFramesBestEffort(tabId: number): Promise<void> {
+  const target = { tabId, allFrames: true };
+  await browser.scripting
+    .executeScript({ target, files: [HOOKS_FILE], world: "MAIN", injectImmediately: true })
+    .catch((e) => console.debug("[FluxDown] subframe hook reinjection skipped:", e));
+  await browser.scripting
+    .executeScript({ target, files: [SENSOR_FILE], injectImmediately: true })
+    .catch((e) => console.debug("[FluxDown] subframe sensor reinjection skipped:", e));
+}
+
+/**
+ * 补注入：顶层 MAIN 钩子与 sensor 失败才判定恢复失败；面板与子帧都是可降级部分。
+ * Chrome 与 Firefox（MV3）同用 scripting.executeScript。
+ */
+async function inject(tabId: number): Promise<void> {
+  await injectTopFrame(tabId);
+  await injectChildFramesBestEffort(tabId);
 }
 
 function waitForSession(tabId: number): Promise<boolean> {
@@ -147,7 +197,7 @@ export async function probeTab(tabId: number): Promise<void> {
       await inject(tabId);
       recovered = await waitForSession(tabId);
     } catch (e) {
-      logWarn("[FluxDown] probe reinjection failed:", e);
+      logInjectionFailure("[FluxDown] probe reinjection skipped:", e);
     }
     // 期间 tab 已开始加载新文档（reset 清了结论）：结论作废，交给新文档的 sensor
     if (outcomes.get(tabId) !== "recovering") return;

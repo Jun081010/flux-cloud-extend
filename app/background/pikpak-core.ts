@@ -151,7 +151,11 @@ export function pikPakCreateClient(
     "moveFiles",
   ] as const) {
     Object.defineProperty(lazyClient, method, {
-      value: (...args: unknown[]) => (clientPromise as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[method](...args),
+      value: async (...args: unknown[]) => {
+        const client = await clientPromise;
+        const invoke = client[method] as unknown as (...input: unknown[]) => Promise<unknown>;
+        return invoke.apply(client, args);
+      },
       enumerable: true,
     });
   }

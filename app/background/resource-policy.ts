@@ -30,7 +30,10 @@ export const SIZE_THRESHOLDS: Record<ResourceType, number> = {
  * 根据资源属性计算可信度：
  * - high：attachment、stream manifest、torrent/executable/subtitle/magnet、已知类型且超过阈值；
  * - medium：已知类型但大小未知、图片超过阈值、> 1MB 的未知类型；
- * - low：小文件、只在 API JSON 里出现过（`api-scan`，页面没请求）的媒体与其余。
+ * - low：小文件、无法归类或其余噪音。
+ *
+ * `api-scan` 只接收能明确归类为媒体 / 清单 / 图片 / 文档 / 压缩包等资源的 URL，且是“不打开条目
+ * 也能看到并下载”的主要来源，因此按已知类型给 medium；无法归类的地址在扫描阶段已排除。
  */
 export function computeConfidence(
   type: ResourceType,
@@ -39,9 +42,7 @@ export function computeConfidence(
   isAttachment?: boolean,
 ): ConfidenceLevel {
   if (isAttachment) return "high";
-  // 推荐流 / 样例目录 / 风控配置类 API 会一次列出大量地址（媒体、安装包、模型压缩包），页面并未请求，
-  // 不是用户此刻在看的内容；被页面真正请求后由 mergeResource 改记来源并重新评估。
-  if (detectedBy === "api-scan") return "low";
+  if (detectedBy === "api-scan") return type === "other" ? "low" : "medium";
   if (type === "stream") return "high";
   if (type === "torrent" || type === "executable" || type === "subtitle" || type === "magnet") {
     return "high";

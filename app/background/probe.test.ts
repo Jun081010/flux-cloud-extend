@@ -19,6 +19,7 @@ const injected: {
   injectImmediately?: boolean;
 }[] = [];
 let injectFails = false;
+let allFramesFail = false;
 /** 补注入 sensor 后它会拉配置登记会话：由测试在 tab-state 加载后接上。 */
 let onSensorInjected: (tabId: number) => void = () => {};
 const updatedListeners: ((tabId: number, info: { status?: string }) => void)[] = [];
@@ -59,6 +60,7 @@ mock.module("wxt/browser", () => ({
           frameIds: opts.target.frameIds,
           injectImmediately: opts.injectImmediately,
         });
+        if (opts.target.allFrames && allFramesFail) throw new Error("Cannot access contents of the frame");
         if (injectFails) throw new Error("Cannot access contents of the page");
         if (opts.files[0]?.endsWith("/sensor.js")) queueMicrotask(() => onSensorInjected(opts.target.tabId));
         return [];
@@ -80,6 +82,7 @@ let nextTab = 100;
 beforeEach(() => {
   injected.length = 0;
   injectFails = false;
+  allFramesFail = false;
 });
 
 describe("页面探测恢复", () => {
@@ -101,13 +104,17 @@ describe("页面探测恢复", () => {
       ["/content-scripts/page-hooks.js", "MAIN"],
       ["/content-scripts/sensor.js", undefined],
       ["/content-scripts/panel.js", undefined],
+      ["/content-scripts/page-hooks.js", "MAIN"],
+      ["/content-scripts/sensor.js", undefined],
     ]);
     expect(getSession(tab, 0)?.sid).toBe("reinjected");
-    // 钩子与 sensor 覆盖所有帧并立即注入；面板只进顶层帧
+    // 先恢复顶层，再对含子帧的 allFrames 做尽力补注入；面板只进顶层帧
     expect(injected.map((i) => [i.allFrames, i.frameIds, i.injectImmediately])).toEqual([
-      [true, undefined, true],
-      [true, undefined, true],
+      [undefined, [0], true],
+      [undefined, [0], true],
       [undefined, [0], undefined],
+      [true, undefined, true],
+      [true, undefined, true],
     ]);
     expect(probeStateOf(tab)).toBe("live");
   });
@@ -117,11 +124,29 @@ describe("页面探测恢复", () => {
     tabs.set(tab, { url: "https://pan.baidu.com/s/1abc", status: "complete" });
     await probeTab(tab);
     expect(injected.map((i) => [i.files[0], i.world, i.frameIds])).toEqual([
-      ["/content-scripts/page-hooks.js", "MAIN", undefined],
-      ["/content-scripts/sensor.js", undefined, undefined],
+      ["/content-scripts/page-hooks.js", "MAIN", [0]],
+      ["/content-scripts/sensor.js", undefined, [0]],
       ["/content-scripts/panel.js", undefined, [0]],
       ["/content-scripts/cloud.js", undefined, [0]],
+      ["/content-scripts/page-hooks.js", "MAIN", undefined],
+      ["/content-scripts/sensor.js", undefined, undefined],
     ]);
+  });
+
+  test("坏子帧导致 allFrames 注入失败时，顶层仍完成恢复并保留面板", async () => {
+    const tab = nextTab++;
+    tabs.set(tab, { url: "https://example.com/watch", status: "complete" });
+    allFramesFail = true;
+    await probeTab(tab);
+    expect(injected.map((i) => [i.files[0], i.frameIds?.join(","), i.allFrames])).toEqual([
+      ["/content-scripts/page-hooks.js", "0", undefined],
+      ["/content-scripts/sensor.js", "0", undefined],
+      ["/content-scripts/panel.js", "0", undefined],
+      ["/content-scripts/page-hooks.js", undefined, true],
+      ["/content-scripts/sensor.js", undefined, true],
+    ]);
+    expect(getSession(tab, 0)?.sid).toBe("reinjected");
+    expect(probeStateOf(tab)).toBe("live");
   });
 
   test("注入被拒：记为 unavailable，同一文档不再重试；开始加载新文档后重新检查", async () => {

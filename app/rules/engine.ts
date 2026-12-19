@@ -5,8 +5,9 @@
  * 求值顺序：层级（local < official < plugin < community < builtin）→ priority（大者先）→ 包内顺序。
  * response 阶段的 `classifyResponse` 与 `classify` 共用这一顺序：同一 URL / MIME 下两者结论一致，
  * 扩展名规则（builtin priority 20）先于 MIME 规则（priority 10–11）。二者的区别只有输入与过滤：
- * `classifyResponse` 看全部 response 规则并遵守 requires / classifyOnly / size，`classify` 只看带
- * ext 或 mime 条件的 resource 规则并忽略 requires / classifyOnly（供无响应上下文的调用方使用）。
+ * `classifyResponse` 看全部 response 规则并遵守 requires / classifyOnly / size，`classify` 只看
+ * 仅凭 URL / MIME 即可判定的 resource 规则（ext、mime、host、pathRegex 等）并忽略 requires /
+ * classifyOnly（供无响应上下文的调用方使用；图片开关由上报 / 入库环节按设置过滤）。
  */
 import type { ConfidenceLevel } from "../utils/resource-types";
 import builtinJson from "./builtin.json";
@@ -213,8 +214,9 @@ export interface CompiledRules {
    */
   explainResponse(i: ResponseInput): ResponseExplanation[];
   /**
-   * 只看带 ext / mime 条件的 resource 规则（忽略 requires、classifyOnly、size）；
-   * 与 classifyResponse 同一求值顺序（扩展名规则先于 MIME 规则），都不中为 "other"。
+   * 只看仅凭 URL / MIME 即可判定的 resource 规则（ext、mime、host、pathRegex 等；忽略
+   * requires、classifyOnly、size 与依赖响应上下文的谓词）；与 classifyResponse 同一求值顺序，
+   * 都不中为 "other"。
    */
   classify(url: string, mime?: string): ResourceType;
   /** classify 所用规则的可序列化形式（求值顺序），经 PageConfig 下发给页面上下文。 */
@@ -739,9 +741,26 @@ export function compileRules(input: CompileInput): CompiledRules {
 
   const resourceType = (r: CRule): ResourceType =>
     (r.rule.action as Extract<RuleAction, { kind: "resource" }>).type;
-  // classify 只看带 ext / mime 条件的 resource 规则；与 classifyResponse 同一求值顺序。
+  // classify 只拿到 URL（与可选 MIME），没有页面 / 响应上下文：只收仅凭 URL 即可判定的
+  // resource 规则（ext、mime、host、pathRegex 等），跳过依赖 pageHost、status、size、header、
+  // attachment、resourceType 的规则，避免用缺失的上下文误判。requires 按既有契约忽略，
+  // 图片开关由 DOM 扫描 / 上报 / 入库环节过滤。
+  const CONTEXT_MATCH_KEYS: (keyof MatchSpec)[] = [
+    "pageHost",
+    "resourceType",
+    "status",
+    "minSize",
+    "maxSize",
+    "attachment",
+    "header",
+  ];
+  const urlDecidable = (spec: MatchSpec | undefined): boolean =>
+    !spec || CONTEXT_MATCH_KEYS.every((k) => spec[k] === undefined);
   const classifyCRules = responseRules.filter(
-    (r) => r.rule.action.kind === "resource" && (r.rule.match.mime || r.rule.match.ext),
+    (r) =>
+      r.rule.action.kind === "resource" &&
+      urlDecidable(r.rule.match) &&
+      (r.rule.exclude ?? []).every(urlDecidable),
   );
   const classify = buildClassifier(
     classifyCRules.map((r) => ({ type: resourceType(r), exts: r.exts, matches: r.matches })),

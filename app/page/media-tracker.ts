@@ -149,6 +149,7 @@ export class MediaTracker {
   private mo: MutationObserver | null = null;
   private started = false;
   private readonly shadowRoots = new WeakSet<ShadowRoot>();
+  private readonly shadowRootsList: ShadowRoot[] = [];
   private titleRules: { selector: string; attr?: string }[] = [];
   private floatExclude: string[] = [];
 
@@ -214,9 +215,19 @@ export class MediaTracker {
     if (shadow) this.observeShadowRoot(shadow);
   }
 
+  /** 低频补扫页面中晚挂上的 shadow root（不依赖 MAIN world 改写 attachShadow）。 */
+  rescanShadowRoots(): void {
+    if (!this.mo) return;
+    this.scanShadowHosts(document);
+    for (const shadow of this.shadowRootsList) {
+      if (shadow.host?.isConnected) this.scanShadowHosts(shadow);
+    }
+  }
+
   private observeShadowRoot(shadow: ShadowRoot): void {
     if (!this.mo || this.shadowRoots.has(shadow)) return;
     this.shadowRoots.add(shadow);
+    this.shadowRootsList.push(shadow);
     this.mo.observe(shadow, { childList: true, subtree: true });
     this.scan(shadow);
     this.scanShadowHosts(shadow);
