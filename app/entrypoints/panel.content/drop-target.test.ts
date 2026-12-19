@@ -253,6 +253,19 @@ describe("resolveDropTargetAt", () => {
     expect(target.kind === "media" ? target.url : "unexpected").toBeNull();
   });
 
+  test("文本节点能同时识别 PikPak 链接与提取码", () => {
+    const textElement = {
+      localName: "span",
+      shadowRoot: null,
+      closest: () => null,
+      textContent: "PikPak 链接：mypikpak.com/s/abc123/file456 提取码：xyz4",
+    } as unknown as Element;
+    const target = resolveDropTargetAt(10, 10, fakeDoc(textElement, []));
+    expect(target.kind).toBe("share");
+    expect(target.kind === "share" ? target.url : null).toBe("https://mypikpak.com/s/abc123/file456");
+    expect(target.kind === "share" ? target.code : null).toBe("xyz4");
+  });
+
   test("video 元素的 poster 也能提供媒体 ID", () => {
     const overlay = {
       localName: "div",
@@ -280,6 +293,12 @@ describe("cloudShareUrl", () => {
       "https://pan.baidu.com/s/19yEaTn2saNsXxEhqjFqSLw?pwd=ju56",
     );
     expect(cloudShareUrl("https://pan.quark.cn/s/abc123")).toBe("https://pan.quark.cn/s/abc123");
+    expect(cloudShareUrl("https://mypikpak.com/s/abc123/file456?p=xyz4")).toBe(
+      "https://mypikpak.com/s/abc123/file456?p=xyz4",
+    );
+    expect(cloudShareUrl("https://www.mypikpak.net/s/abc123?pass_code=xyz4")).toBe(
+      "https://www.mypikpak.net/s/abc123?pass_code=xyz4",
+    );
   });
 
   test("识别 123 / 天翼 / 移动云盘的真实分享路径", () => {
@@ -303,6 +322,8 @@ describe("cloudShareUrl", () => {
     expect(cloudShareUrl("https://pan.baidu.com/")).toBeNull();
     expect(cloudShareUrl("https://cloud.189.cn/web/main")).toBeNull();
     expect(cloudShareUrl("https://1814931019.share.123pan.cn/")).toBeNull();
+    expect(cloudShareUrl("https://mypikpak.com/drive/my")).toBeNull();
+    expect(cloudShareUrl("https://pikpak.me/s/abc")).toBeNull();
     expect(cloudShareUrl("javascript:alert(1)")).toBeNull();
     expect(cloudShareUrl("not a url")).toBeNull();
   });

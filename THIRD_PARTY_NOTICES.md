@@ -66,6 +66,18 @@
 - 分发说明：分享包仅原样转分发上述二进制，未做修改；源码与构建脚本见上游链接，
   完整许可证见 https://www.gnu.org/licenses/gpl-3.0.txt
 
+## PikPak 下载协议参考
+
+- 参考实现：gopeed-extension-pikpak（https://github.com/TeamBreakerr/gopeed-extension-pikpak ）
+- 版本：1.1.1（2026-12 克隆）
+- 许可证：MIT，Copyright (c) 2026 TeamBreakerr
+- 用途：仅参考 PikPak 分享页解析、Web 端签名算法与 API 调用流程，未直接复制其代码；
+  本项目实现位于 `app/utils/pikpak.ts`、`app/background/pikpak-core.ts`、
+  `app/background/pikpak-service.ts`、`app/background/pikpak.ts`。
+- 上游注释同时说明其签名算法与 API 流程参考 Alist / OpenList 的 pikpak 驱动。
+- `app/utils/pikpak.ts` 内的 MD5 实现参考 Joseph Myers 的公有领域实现（CC0 / public domain，
+  https://www.myersdaily.org/joseph/javascript/md5-text.html ）。
+
 ## 许可证
 
 本项目整体按 GNU Affero General Public License v3.0 发布，见根目录 `LICENSE`。

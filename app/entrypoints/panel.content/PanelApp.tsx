@@ -8,6 +8,8 @@ import { mediaElementKey } from "@/page/media-keys";
 import { saveSiteProfile, DEFAULT_SITE_PROFILE } from "@/utils/site-profiles";
 import { sendAction } from "@/utils/messaging";
 import {
+  CLOUD_AUTO_SHARE_STORAGE_KEY,
+  cloudAutoShareMatches,
   cloudVendorForPage,
   isCloudSharePageUrl,
   supportsCloudShareAutoDownload,
@@ -32,6 +34,37 @@ const PANEL_H = 460;
 
 type Side = "left" | "right";
 type DropFeedback = { x: number; y: number; width: number; height: number; kind: string };
+
+type PikPakPageResult = {
+  ok: boolean;
+  items?: CloudPageFile[];
+  path?: string[];
+  parentId?: string;
+  folderId?: string;
+  canUp?: boolean;
+  sent?: number;
+  failed?: number;
+  message?: string;
+  error?: string;
+  needsLogin?: boolean;
+  needsConsent?: boolean;
+  consent?: "unknown" | "allow" | "deny";
+  incompletePreview?: boolean;
+  autoHandled?: boolean;
+};
+
+type PikPakRequestSpec = {
+  op: "list" | "download" | "auto" | "consent-reset";
+  folderId?: string;
+  ids?: string[];
+  recursive?: boolean;
+  consent?: "allow" | "deny";
+};
+
+type PikPakOutcome = {
+  kind: "info" | "consent" | "denied" | "login" | "incomplete";
+  text: string;
+} | null;
 
 /**
  * 扩展更新 / 重载后，旧内容脚本的扩展上下文会失效，页面里只剩 DOM。
@@ -109,7 +142,8 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   const cloudSharePage = isCloudSharePageUrl(location.href);
   const cloudShareAuto = cloudVendor ? supportsCloudShareAutoDownload(cloudVendor.id) : false;
   const currentShareUrl = cloudSharePage ? cloudShareUrl(location.href) : null;
-  const cloudBrowsable = (cloudVendor?.id === "pan123" || cloudVendor?.id === "baidu") && cloudSharePage;
+  const isPikPakPage = cloudVendor?.id === "pikpak";
+  const cloudBrowsable = (cloudVendor?.id === "pan123" || cloudVendor?.id === "baidu" || isPikPakPage) && cloudSharePage;
 
   const [config, setConfig] = useState<PageConfig | null>(null);
   const [open, setOpen] = useState(false);
@@ -123,6 +157,13 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   const [cloudRetryFile, setCloudRetryFile] = useState<CloudPageFile | null>(null);
   const [cloudBusyId, setCloudBusyId] = useState<string | null>(null);
   const [cloudStale, setCloudStale] = useState(false);
+  const [pikpakFolderId, setPikpakFolderId] = useState("");
+  const [pikpakParentId, setPikpakParentId] = useState<string | null>(null);
+  const [pikpakRecursive, setPikpakRecursive] = useState(true);
+  const [pikpakSelected, setPikpakSelected] = useState<string[]>([]);
+  const [pikpakDownloading, setPikpakDownloading] = useState(false);
+  const [pikpakOutcome, setPikpakOutcome] = useState<PikPakOutcome>(null);
+  const [pikpakPending, setPikpakPending] = useState<PikPakRequestSpec | null>(null);
   const [side, setSide] = useState<Side>("right");
   const [y, setY] = useState(() => Math.round(window.innerHeight * 0.4));
   const [dragLeft, setDragLeft] = useState<number | null>(null);
@@ -149,6 +190,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   const lastCoreRelease = useRef(0);
   const cloudHintShown = useRef(false);
   const cloudLoaded = useRef(false);
+  const pikpakAutoSent = useRef(false);
 
   const applyCloudResult = (res: { ok: boolean; items?: CloudPageFile[]; path?: string[]; canUp?: boolean; error?: string } | null) => {
     if (!res?.ok) {
@@ -178,6 +220,11 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
 
   const loadCloudDir = async (op: "list" | "up"): Promise<void> => {
     if (!cloudBrowsable) return;
+    if (isPikPakPage) {
+      if (op === "up") await goPikPakUp();
+      else await loadPikPakFolder();
+      return;
+    }
     setCloudLoading(true);
     setCloudError(null);
     setCloudRetryFile(null);
@@ -190,6 +237,10 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
 
   const openCloudFolder = async (file: CloudPageFile): Promise<void> => {
     if (!cloudBrowsable) return;
+    if (isPikPakPage) {
+      await loadPikPakFolder(file.id);
+      return;
+    }
     setCloudBusyId(file.id);
     setCloudError(null);
     const res = await runCloudAction(() => cloudVendor?.id === "baidu"
@@ -201,6 +252,10 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
 
   const downloadCloudFile = async (file: CloudPageFile): Promise<void> => {
     if (!cloudBrowsable) return;
+    if (isPikPakPage) {
+      await runPikPakDownload({ op: "download", folderId: pikpakFolderId, ids: [file.id], recursive: false });
+      return;
+    }
     setCloudBusyId(file.id);
     setCloudError(null);
     setCloudRetryFile(null);
@@ -258,6 +313,136 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     }
   };
 
+  const pikpakPageRequest = async (request: PikPakRequestSpec): Promise<PikPakPageResult | null> => {
+    try {
+      return await sendAction<"pikpakPage">({ action: "pikpakPage", ...request });
+    } catch (error) {
+      setCloudError(normalizeCloudError(error) || t("panel.cloudLoadFailed"));
+      setCloudStale(isStaleContext(error));
+      return null;
+    }
+  };
+
+  const applyPikPakResult = (result: PikPakPageResult | null): boolean => {
+    setCloudError(result?.error ? normalizeCloudError(result.error) : null);
+    setCloudStale(isStaleContext(result?.error));
+    if (result?.ok) {
+      setCloudItems(result.items ?? []);
+      setCloudPath(result.path ?? []);
+      setCloudCanUp(!!result.canUp);
+      setPikpakFolderId(result.folderId ?? "");
+      setPikpakParentId(result.parentId ?? null);
+      setPikpakSelected([]);
+      return true;
+    }
+    return false;
+  };
+
+  const clearPikPakAutoMarker = async (): Promise<void> => {
+    const storageKey = `cloud.linkswift:pikpak:${CLOUD_AUTO_SHARE_STORAGE_KEY}`;
+    await browser.storage.local.remove(storageKey).catch(() => undefined);
+    const url = new URL(location.href);
+    if (url.searchParams.has("fluxdown_auto")) {
+      url.searchParams.delete("fluxdown_auto");
+      window.history.replaceState(null, "", url.href);
+    }
+  };
+
+  const loadPikPakFolder = async (folderId?: string): Promise<void> => {
+    if (!isPikPakPage || cloudLoading) return;
+    setCloudLoading(true);
+    const result = await pikpakPageRequest(folderId === undefined
+      ? { op: "list" }
+      : { op: "list", folderId });
+    setCloudLoading(false);
+    applyPikPakResult(result);
+  };
+
+  const goPikPakUp = async (): Promise<void> => {
+    if (!isPikPakPage || cloudLoading || !cloudCanUp) return;
+    setCloudLoading(true);
+    const result = await pikpakPageRequest({ op: "list", folderId: pikpakParentId ?? "" });
+    setCloudLoading(false);
+    applyPikPakResult(result);
+  };
+
+  const runPikPakDownload = async (request: PikPakRequestSpec): Promise<PikPakPageResult | null> => {
+    if (pikpakDownloading) return null;
+    setPikpakDownloading(true);
+    setPikpakOutcome(null);
+    const result = await pikpakPageRequest(request);
+    setPikpakDownloading(false);
+    if (result?.ok) {
+      setPikpakOutcome({
+        kind: "info",
+        text: t("panel.pikpakResult", { sent: String(result.sent ?? 0), failed: String(result.failed ?? 0) }),
+      });
+      setPikpakPending(null);
+      if ((result.sent ?? 0) > 0) showToast(t("list.sent"), "success");
+      if (request.op === "auto") await clearPikPakAutoMarker();
+      return result;
+    }
+    if (result?.needsConsent && result.consent === "deny") {
+      setPikpakPending(request.consent ? { ...request, consent: undefined } : request);
+      setPikpakOutcome({
+        kind: "denied",
+        text: t("panel.pikpakDenied"),
+      });
+      if (request.op === "auto") await clearPikPakAutoMarker();
+      return result;
+    }
+    if (result?.needsConsent) {
+      setPikpakPending(request.consent ? { ...request, consent: undefined } : request);
+      setPikpakOutcome({
+        kind: "consent",
+        text: t("panel.pikpakConsentPrompt"),
+      });
+      if (request.op === "auto") setOpen(true);
+      return result;
+    }
+    setPikpakPending(null);
+    if (result?.needsLogin) {
+      setPikpakOutcome({
+        kind: "login",
+        text: t("panel.pikpakNeedsLoginDetail"),
+      });
+    } else if (result?.incompletePreview) {
+      setPikpakOutcome({ kind: "incomplete", text: t("panel.pikpakIncompletePreview") });
+    } else {
+      setPikpakOutcome({
+        kind: "info",
+        text: result?.message || result?.error || t("panel.cloudLoadFailed"),
+      });
+    }
+    if (request.op === "auto") {
+      setOpen(true);
+      await clearPikPakAutoMarker();
+    }
+    if (result?.items) applyPikPakResult({ ...result, ok: true });
+    return result;
+  };
+
+  const downloadPikPakSelection = async (): Promise<void> => {
+    if (pikpakSelected.length === 0) return;
+    await runPikPakDownload({ op: "download", folderId: pikpakFolderId, ids: pikpakSelected, recursive: pikpakRecursive });
+  };
+
+  const downloadPikPakFolder = async (): Promise<void> => {
+    await runPikPakDownload({ op: "download", folderId: pikpakFolderId, recursive: pikpakRecursive });
+  };
+
+  const resetPikPakConsent = async (): Promise<void> => {
+    const result = await pikpakPageRequest({ op: "consent-reset" });
+    if (result?.ok) {
+      setCloudError(null);
+      setPikpakPending(null);
+      setPikpakOutcome({ kind: "info", text: t("panel.pikpakConsentReset") });
+      await loadPikPakFolder(pikpakFolderId);
+    } else {
+      setCloudError(result?.error || t("panel.cloudLoadFailed"));
+    }
+  };
+
   // PageConfig：自己拉取并跟随 pageConfigChanged（不在内容脚本里加载完整 settings）
   useEffect(() => {
     let alive = true;
@@ -285,6 +470,28 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     cloudLoaded.current = true;
     void loadCloudDir("list");
   }, [open, cloudBrowsable]);
+
+  // PikPak 自动分享：每页只触发一次；登录/授权时打开面板等待用户处理。
+  useEffect(() => {
+    if (!isPikPakPage || !cloudSharePage || pikpakAutoSent.current) return;
+    const url = new URL(location.href);
+    const storageKey = `cloud.linkswift:pikpak:${CLOUD_AUTO_SHARE_STORAGE_KEY}`;
+    const run = async (): Promise<void> => {
+      let marker = url.searchParams.get("fluxdown_auto") === "1";
+      if (!marker) {
+        const stored = await browser.storage.local.get(storageKey).catch(() => ({}) as Record<string, unknown>);
+        marker = cloudAutoShareMatches(stored[storageKey], location.href);
+      }
+      if (!marker || pikpakAutoSent.current) return;
+      pikpakAutoSent.current = true;
+      const result = await runPikPakDownload({ op: "auto", recursive: true });
+      if (result?.ok) return;
+      if (result?.needsLogin || result?.needsConsent) {
+        await loadPikPakFolder(pikpakFolderId);
+      }
+    };
+    void run();
+  }, [isPikPakPage, cloudSharePage]);
 
   // 位置记忆
   useEffect(() => {
@@ -711,17 +918,49 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
                 <span class="fd-cloud-browser-title">{t("panel.cloudFilesTitle")}</span>
                 <div class="fd-cloud-browser-actions">
                   {cloudCanUp ? (
-                    <button type="button" disabled={cloudLoading} onClick={() => void loadCloudDir("up")}>
+                    <button type="button" disabled={cloudLoading} onClick={() => void (isPikPakPage ? goPikPakUp() : loadCloudDir("up"))}>
                       {t("panel.cloudBack")}
                     </button>
                   ) : null}
-                  <button type="button" disabled={cloudLoading} onClick={() => void loadCloudDir("list")}>
+                  <button type="button" disabled={cloudLoading} onClick={() => void (isPikPakPage ? loadPikPakFolder(pikpakFolderId) : loadCloudDir("list"))}>
                     {t("panel.cloudRefresh")}
                   </button>
                 </div>
               </div>
               {cloudPath.length > 0 ? <div class="fd-cloud-path">{cloudPath.join(" / ")}</div> : null}
               {cloudLoading ? <div class="fd-cloud-status">{t("panel.cloudLoading")}</div> : null}
+              {isPikPakPage ? (
+                <div class="fd-cloud-select">
+                  <label class="fd-cloud-check">
+                    <input
+                      type="checkbox"
+                      checked={cloudItems.length > 0 && pikpakSelected.length === cloudItems.length}
+                      disabled={pikpakDownloading || cloudItems.length === 0}
+                      onChange={(event) => setPikpakSelected((event.currentTarget as HTMLInputElement).checked ? cloudItems.map((item) => item.id) : [])}
+                    />
+                    <span>{t("panel.selectAll")}</span>
+                  </label>
+                  <label class="fd-cloud-check">
+                    <input
+                      type="checkbox"
+                      checked={pikpakRecursive}
+                      disabled={pikpakDownloading}
+                      onChange={(event) => setPikpakRecursive((event.currentTarget as HTMLInputElement).checked)}
+                    />
+                    <span>{t("panel.pikpakRecursive")}</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={pikpakDownloading || pikpakSelected.length === 0}
+                    onClick={() => void downloadPikPakSelection()}
+                  >
+                    {t("panel.pikpakDownloadSelected", { count: String(pikpakSelected.length) })}
+                  </button>
+                  <button type="button" disabled={pikpakDownloading || cloudItems.length === 0} onClick={() => void downloadPikPakFolder()}>
+                    {t("panel.pikpakDownloadFolder")}
+                  </button>
+                </div>
+              ) : null}
               {cloudError ? (
                 <div class="fd-cloud-status fd-cloud-error">
                   <span>{cloudError}</span>
@@ -739,6 +978,38 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
                   )}
                 </div>
               ) : null}
+              {isPikPakPage && pikpakOutcome ? (
+                <div class={`fd-cloud-status${pikpakOutcome.kind === "consent" || pikpakOutcome.kind === "denied" ? " fd-pikpak-consent" : " fd-pikpak-info"}`}>
+                  <span>{pikpakOutcome.text}</span>
+                  {pikpakOutcome.kind === "consent" ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={pikpakDownloading}
+                        onClick={() => void runPikPakDownload({
+                          ...(pikpakPending ?? { op: "download", folderId: pikpakFolderId, recursive: pikpakRecursive }),
+                          consent: "allow",
+                        })}
+                      >
+                        {t("panel.pikpakAllow")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pikpakDownloading}
+                        onClick={() => void runPikPakDownload({
+                          ...(pikpakPending ?? { op: "download", folderId: pikpakFolderId, recursive: pikpakRecursive }),
+                          consent: "deny",
+                        })}
+                      >
+                        {t("panel.pikpakDeny")}
+                      </button>
+                    </>
+                  ) : null}
+                  {pikpakOutcome.kind === "denied" ? (
+                    <button type="button" onClick={() => void resetPikPakConsent()}>{t("panel.pikpakResetConsent")}</button>
+                  ) : null}
+                </div>
+              ) : null}
               {!cloudLoading && cloudItems.length === 0 && !cloudError ? (
                 <div class="fd-cloud-status">{t("panel.cloudEmpty")}</div>
               ) : null}
@@ -746,13 +1017,25 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
                 <div class="fd-cloud-list">
                   {cloudItems.map((item) => (
                     <div class="fd-cloud-row" key={item.id}>
+                      {isPikPakPage ? (
+                        <input
+                          class="fd-cloud-check-input"
+                          type="checkbox"
+                          checked={pikpakSelected.includes(item.id)}
+                          disabled={pikpakDownloading}
+                          onChange={(event) => {
+                            const checked = (event.currentTarget as HTMLInputElement).checked;
+                            setPikpakSelected((ids) => checked ? [...new Set([...ids, item.id])] : ids.filter((id) => id !== item.id));
+                          }}
+                        />
+                      ) : null}
                       <span class={`fd-cloud-kind ${item.isDir ? "dir" : "file"}`}>{item.isDir ? "DIR" : "FILE"}</span>
                       <span class="fd-cloud-name" title={item.name}>{item.name}</span>
                       <span class="fd-cloud-meta">{item.isDir ? t("panel.cloudFolder") : formatBytes(item.size)}</span>
                       <button
                         type="button"
                         class="fd-cloud-row-action"
-                        disabled={cloudBusyId !== null}
+                        disabled={cloudBusyId !== null || pikpakDownloading}
                         onClick={() => void (item.isDir ? openCloudFolder(item) : downloadCloudFile(item))}
                       >
                         {cloudBusyId === item.id ? "…" : item.isDir ? t("panel.cloudOpen") : t("panel.cloudDownload")}

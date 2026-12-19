@@ -388,6 +388,7 @@ export interface MessageMap {
   cloudOpenTab: { req: { url: string }; res: CloudOpenTabResult };
   cloudDownload: { req: CloudDownloadRequestPayload; res: CloudDownloadResult };
   cloudPage: { req: CloudPageRequest; res: CloudPageResult };
+  pikpakPage: { req: PikPakPageRequest; res: PikPakPageResult };
 }
 
 export type MessageAction = keyof MessageMap;
@@ -445,6 +446,8 @@ export type CloudOpenTabResult = { ok: true } | { ok: false; error: string };
 export interface CloudDownloadItem {
   url: string;
   filename?: string;
+  /** 网盘内相对目录，仅用于合成安全的相对文件名；不允许绝对路径或路径穿越。 */
+  relativePath?: string;
   size?: number;
   headers?: Record<string, string>;
   referrer?: string;
@@ -494,6 +497,41 @@ export interface CloudPageResult {
   failed?: number;
   message?: string;
   error?: string;
+}
+
+export type PikPakConsent = "unknown" | "allow" | "deny";
+
+export type PikPakPageOp =
+  | "status"
+  | "list"
+  | "download"
+  | "auto"
+  | "consent-reset";
+
+export interface PikPakPageRequest {
+  op: PikPakPageOp;
+  folderId?: string;
+  ids?: string[];
+  recursive?: boolean;
+  consent?: "allow" | "deny";
+}
+
+export interface PikPakPageResult {
+  ok: boolean;
+  items?: CloudPageFile[];
+  path?: string[];
+  parentId?: string;
+  folderId?: string;
+  canUp?: boolean;
+  sent?: number;
+  failed?: number;
+  message?: string;
+  error?: string;
+  needsLogin?: boolean;
+  needsConsent?: boolean;
+  consent?: PikPakConsent;
+  incompletePreview?: boolean;
+  autoHandled?: boolean;
 }
 
 export interface ProbeReply {

@@ -22,8 +22,8 @@ const FILE_PAGE_PATTERN = /\.(?:pdf|docx?|xlsx?|pptx?|txt|csv|rtf|epub|mobi|azw3
 const LINK_FILE_PATTERN = /\.(?:pdf|docx?|xlsx?|pptx?|txt|csv|rtf|epub|mobi|azw3?|zip|rar|7z|gz|bz2|xz|tar|iso|dmg|apk|exe|msi|deb|rpm|mp3|m4a|aac|flac|wav|ogg|opus|mp4|m4v|mov|webm|mkv|avi|torrent|m3u8?|mpd)(?:$|[?#])/i;
 const IMAGE_URL_PATTERN = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico)(?:$|[?#])/i;
 const LAZY_IMAGE_ATTRS = ["data-src", "data-original", "data-lazy-src"] as const;
-const CODE_QUERY_KEYS = ["pwd", "passcode", "codes"] as const;
-const CODE_TEXT_PATTERN = /(?:提取码|提取碼|访问码|訪問碼|访问密码|密码|密碼)\s*[:：]?\s*([0-9a-zA-Z]{4,8})/;
+const CODE_QUERY_KEYS = ["pwd", "passcode", "codes", "p", "pass_code"] as const;
+const CODE_TEXT_PATTERN = /(?:提取码|提取碼|访问码|訪問碼|访问密码|密码|密碼)\s*[:：]?\s*([0-9a-zA-Z]{4,16})/;
 const TEXT_SCAN_LIMIT = 4000;
 
 /** 仅接受可交给下载引擎的 http(s) 绝对地址；相对地址按 base 解析。 */

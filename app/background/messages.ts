@@ -100,6 +100,7 @@ import {
   handleCloudPage,
   handleCloudStorage,
 } from "./cloud-bridge";
+import { handlePikPakPage } from "./pikpak";
 
 type Sender = Browser.runtime.MessageSender;
 type Handler<A extends MessageAction> = (
@@ -640,6 +641,9 @@ const handlers: { [A in MessageAction]: Handler<A> } = {
   },
   async cloudPage(req, sender) {
     return handleCloudPage(req, sender);
+  },
+  async pikpakPage(req, sender) {
+    return handlePikPakPage(req, sender);
   },
 };
 

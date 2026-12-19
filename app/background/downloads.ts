@@ -71,7 +71,10 @@ const FORBIDDEN_DOWNLOAD_HEADERS = new Set([
 
 const MAX_CLOUD_FILENAME_UNITS = 200;
 const MAX_CLOUD_FILENAME_EXTENSION_UNITS = 20;
+const MAX_CLOUD_RELATIVE_PATH_UNITS = 1024;
+const MAX_CLOUD_RELATIVE_PATH_SEGMENTS = 16;
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const WINDOWS_DRIVE_NAME = /^[A-Za-z]:/;
 
 function trimFilenameEdges(value: string): string {
   return value.replace(/^[ .]+|[ .]+$/g, "");
@@ -95,6 +98,53 @@ function truncateFilenameUnits(value: string, maxUnits: number): string {
 function isWindowsReservedName(value: string): boolean {
   const stem = value.split(".")[0].replace(/[ .]+$/g, "");
   return WINDOWS_RESERVED_NAME.test(stem);
+}
+
+function sanitizePathSegment(value: string): string | null {
+  const segment = value.normalize("NFC");
+  if (WINDOWS_DRIVE_NAME.test(segment)) return null;
+  if (/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069<>:"|?*\\]/.test(segment)) return null;
+  const cleaned = trimFilenameEdges(segment);
+  if (!cleaned || cleaned === "." || cleaned === "..") return null;
+  if (isWindowsReservedName(cleaned)) return null;
+  if (cleaned.length > MAX_CLOUD_FILENAME_UNITS) {
+    const truncated = truncateFilenameUnits(cleaned, MAX_CLOUD_FILENAME_UNITS);
+    return trimFilenameEdges(truncated) || null;
+  }
+  return cleaned;
+}
+
+/**
+ * 清洗网盘相对目录，并合成 FluxDown 支持的相对文件名。
+ * 相对路径只放入 filename（如 `folder/sub/file.ext`），绝不作为 saveDir 下发。
+ */
+export function sanitizeCloudRelativePath(value: string | undefined): { ok: true; value?: string } | { ok: false; error: string } {
+  if (value === undefined) return { ok: true };
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_CLOUD_TEXT_LENGTH) {
+    return { ok: false, error: "invalid relative path" };
+  }
+  if (value.includes("\\")) return { ok: false, error: "invalid relative path" };
+  const rawSegments = value.split("/");
+  if (rawSegments.length === 0 || rawSegments.length > MAX_CLOUD_RELATIVE_PATH_SEGMENTS || rawSegments[0] === "") {
+    return { ok: false, error: "invalid relative path" };
+  }
+  const segments: string[] = [];
+  let totalUnits = 0;
+  for (const rawSegment of rawSegments) {
+    const segment = sanitizePathSegment(rawSegment);
+    if (!segment) return { ok: false, error: "invalid relative path" };
+    totalUnits += segment.length + 1;
+    if (totalUnits > MAX_CLOUD_RELATIVE_PATH_UNITS) return { ok: false, error: "relative path too long" };
+    segments.push(segment);
+  }
+  return { ok: true, value: segments.join("/") };
+}
+
+export function combineCloudFilename(filename: string | undefined, relativePath: string | undefined): string | undefined {
+  if (!relativePath) return filename;
+  if (!filename) return undefined;
+  const combined = `${relativePath}/${filename}`;
+  return combined.length > MAX_CLOUD_RELATIVE_PATH_UNITS ? undefined : combined;
 }
 
 /** 将网盘文件名收窄为可安全落盘的 basename，不保留任何路径语义。 */
@@ -153,7 +203,7 @@ function normalizedCloudItem(
   if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || isPrivateHostname(url.hostname)) {
     return { ok: false, error: "url not allowed" };
   }
-  for (const text of [input.filename, input.referrer]) {
+  for (const text of [input.filename, input.referrer, input.relativePath]) {
     if (text !== undefined && (typeof text !== "string" || text.length > MAX_CLOUD_TEXT_LENGTH)) return { ok: false, error: "invalid text field" };
   }
   if (input.size !== undefined && (typeof input.size !== "number" || !Number.isFinite(input.size) || input.size < 0)) return { ok: false, error: "invalid size" };
@@ -162,9 +212,19 @@ function normalizedCloudItem(
   const sanitized = sanitizeCloudHeaders(input.headers);
   if (!sanitized.ok) return { ok: false, error: sanitized.error };
   const filename = sanitizeCloudFilename(input.filename);
+  const relativePath = sanitizeCloudRelativePath(input.relativePath);
+  if (!relativePath.ok) return { ok: false, error: relativePath.error };
+  const combinedFilename = combineCloudFilename(filename, relativePath.value);
+  if (relativePath.value && combinedFilename === undefined) return { ok: false, error: "relative path too long" };
   return {
     ok: true,
-    item: { url: input.url, filename, size: input.size, referrer: referrer.value },
+    item: {
+      url: input.url,
+      filename: combinedFilename,
+      relativePath: relativePath.value,
+      size: input.size,
+      referrer: referrer.value,
+    },
     headers: sanitized.headers,
     cookies: sanitized.cookies,
   };

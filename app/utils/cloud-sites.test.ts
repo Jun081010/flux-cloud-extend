@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+  cloudVendorForPage,
+  isAllowedDownloadUrlForPage,
+  isAllowedFetchUrlForPage,
   cloudAutoShareMatches,
   isCloudSharePageUrl,
   supportsCloudShareAutoDownload,
@@ -13,12 +16,32 @@ describe("isCloudSharePageUrl", () => {
     expect(isCloudSharePageUrl("https://cloud.189.cn/t/AbCdEf123")).toBe(true);
     expect(isCloudSharePageUrl("https://yun.139.com/shareweb/#/w/i/2yA8y7Ni6Kz7i")).toBe(true);
     expect(isCloudSharePageUrl("https://yun.139.com/w/#/share?linkId=abc")).toBe(true);
+    expect(isCloudSharePageUrl("https://mypikpak.com/s/abc123/file456?p=xyz4")).toBe(true);
+    expect(isCloudSharePageUrl("https://www.mypikpak.net/s/abc123?pass_code=xyz4")).toBe(true);
   });
 
   test("拒绝网盘首页与普通文件页", () => {
     expect(isCloudSharePageUrl("https://pan.baidu.com/")).toBe(false);
     expect(isCloudSharePageUrl("https://cloud.189.cn/web/main")).toBe(false);
     expect(isCloudSharePageUrl("https://1814931019.share.123pan.cn/")).toBe(false);
+    expect(isCloudSharePageUrl("https://mypikpak.com/drive/my")).toBe(false);
+    expect(isCloudSharePageUrl("https://mypikpak.com/s/")).toBe(false);
+    expect(isCloudSharePageUrl("https://pikpak.me/s/abc")).toBe(false);
+  });
+});
+
+describe("PikPak 边界", () => {
+  test("识别页面厂商与 API / 下载域名策略", () => {
+    expect(cloudVendorForPage("https://mypikpak.com/s/abc")?.id).toBe("pikpak");
+    expect(cloudVendorForPage("https://www.mypikpak.net/s/abc")?.id).toBe("pikpak");
+    expect(cloudVendorForPage("https://pikpak.me/s/abc")).toBeUndefined();
+
+    const pageUrl = "https://mypikpak.com/s/abc";
+    expect(isAllowedFetchUrlForPage(pageUrl, "https://user.mypikpak.com/v1/shield")).toBe(true);
+    expect(isAllowedFetchUrlForPage(pageUrl, "https://api-drive.mypikpak.net/drive/v1/share")).toBe(true);
+    expect(isAllowedDownloadUrlForPage(pageUrl, "https://cdn.pikpakdrive.com/file.mp4")).toBe(true);
+    expect(isAllowedDownloadUrlForPage(pageUrl, "https://example.com/file.mp4")).toBe(false);
+    expect(isAllowedFetchUrlForPage(pageUrl, "https://example.com/api")).toBe(false);
   });
 });
 
@@ -38,5 +61,6 @@ describe("supportsCloudShareAutoDownload", () => {
     expect(supportsCloudShareAutoDownload("baidu")).toBe(true);
     expect(supportsCloudShareAutoDownload("tcloud")).toBe(false);
     expect(supportsCloudShareAutoDownload("mcloud")).toBe(false);
+    expect(supportsCloudShareAutoDownload("pikpak")).toBe(true);
   });
 });

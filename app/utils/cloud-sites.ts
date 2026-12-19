@@ -7,7 +7,8 @@ export type CloudVendorId =
   | "guangya"
   | "quark"
   | "uc"
-  | "pan123";
+  | "pan123"
+  | "pikpak";
 
 export interface CloudVendorPolicy {
   id: CloudVendorId;
@@ -123,6 +124,24 @@ export const CLOUD_VENDORS: readonly CloudVendorPolicy[] = [
       "cjjd19.com",
     ],
   },
+  {
+    id: "pikpak",
+    pageSuffixes: ["mypikpak.com", "mypikpak.net"],
+    fetchSuffixes: [
+      "mypikpak.com",
+      "mypikpak.net",
+      "pikpak.me",
+      "pikpakdrive.com",
+      "mypikpak.cloud",
+    ],
+    downloadSuffixes: [
+      "mypikpak.com",
+      "mypikpak.net",
+      "pikpak.me",
+      "pikpakdrive.com",
+      "mypikpak.cloud",
+    ],
+  },
 ];
 
 /** openTab 只用于 LinkSwift 的帮助页 / 外部文档，不参与 cloudFetch 代理。 */
@@ -177,6 +196,10 @@ export const CLOUD_CONTENT_MATCHES = [
   "https://*.123865.com/*",
   "https://*.123952.com/*",
   "https://*.123912.com/*",
+  "https://mypikpak.com/*",
+  "https://*.mypikpak.com/*",
+  "https://mypikpak.net/*",
+  "https://*.mypikpak.net/*",
 ];
 
 function parseHttpUrl(value: string): URL | null {
@@ -235,6 +258,7 @@ const AUTO_SHARE_VENDORS = new Set<CloudVendorId>([
   "uc",
   "guangya",
   "pan123",
+  "pikpak",
 ]);
 
 /** 分享页能否由页面内自动提取直链并直接推送下载器。 */
@@ -298,6 +322,8 @@ export function isCloudSharePageUrl(value: string): boolean {
       return /^\/(?:web\/share|t\/|share\/)/.test(path);
     case "pan123":
       return /^\/(?:s|123pan)\//.test(path);
+    case "pikpak":
+      return /^\/s\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)?\/?$/i.test(path);
     default:
       return false;
   }

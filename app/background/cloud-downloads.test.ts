@@ -111,6 +111,60 @@ describe("downloadCloudItems", () => {
     assert.equal((await downloads.downloadCloudItems(item({ url: `https://d.pcs.baidu.com/${"a".repeat(8200)}` }), 7, "https://pan.baidu.com/s/abc")).success, false);
     assert.equal(sendCalls.length, 0);
   });
+
+  test("relativePath 合成相对文件名并保留多级目录", async () => {
+    sendCalls.length = 0;
+    const result = await downloads.downloadCloudItems([
+      {
+        url: "https://d.pcs.baidu.com/file/a.zip",
+        filename: "same.zip",
+        relativePath: "资料/第一 章",
+      },
+      {
+        url: "https://d.pcs.baidu.com/file/b.zip",
+        filename: "../../same.zip",
+        relativePath: "资料/second/same",
+      },
+    ], 7, "https://pan.baidu.com/s/abc");
+    assert.equal(result.success, true);
+    assert.equal(sendCalls[0].filename, "资料/第一 章/same.zip");
+    assert.equal(sendCalls[1].filename, "资料/second/same/same.zip");
+  });
+
+  test("拒绝绝对路径、盘符、穿越、反斜杠、控制字符、保留名与超长 relativePath", async () => {
+    sendCalls.length = 0;
+    const cases = [
+      "/abs/same.zip",
+      "C:/abs/same.zip",
+      "../escape",
+      "folder/..",
+      "folder\\same",
+      "fold\u0000der",
+      "CON",
+      "",
+      new Array(17).fill("folder").join("/"),
+      `${"x".repeat(1024)}/same.zip`,
+    ];
+    for (const relativePath of cases) {
+      const result = await downloads.downloadCloudItems([{
+        url: "https://d.pcs.baidu.com/file/a.zip",
+        filename: "same.zip",
+        relativePath,
+      }], 7, "https://pan.baidu.com/s/abc");
+      assert.equal(result.success, false, JSON.stringify(relativePath));
+    }
+    assert.equal(sendCalls.length, 0);
+  });
+
+  test("relativePath 缺省时保持旧 basename 行为", async () => {
+    sendCalls.length = 0;
+    const result = await downloads.downloadCloudItems([{
+      url: "https://d.pcs.baidu.com/file/a.zip",
+      filename: "folder/same.zip",
+    }], 7, "https://pan.baidu.com/s/abc");
+    assert.equal(result.success, true);
+    assert.equal(sendCalls[0].filename, "same.zip");
+  });
 });
 
 describe("sanitizeCloudFilename", () => {
@@ -137,5 +191,14 @@ describe("sanitizeCloudFilename", () => {
     assert.ok(longName);
     assert.ok(longName.length <= 200);
     assert.ok(longName.endsWith(".zip"));
+  });
+
+  test("清洗并合成安全的相对目录", () => {
+    assert.equal(downloads.sanitizeCloudRelativePath(undefined).value, undefined);
+    assert.equal(downloads.sanitizeCloudRelativePath(" 资料 / 第一章 ").value, "资料/第一章");
+    assert.equal(downloads.sanitizeCloudRelativePath("COM1").ok, false);
+    assert.equal(downloads.combineCloudFilename("same.zip", "资料/第一章"), "资料/第一章/same.zip");
+    assert.equal(downloads.combineCloudFilename(undefined, "资料"), undefined);
+    assert.equal(downloads.combineCloudFilename("same.zip", undefined), "same.zip");
   });
 });
