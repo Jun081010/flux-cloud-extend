@@ -1,6 +1,6 @@
 # 项目状态（FluxDown 云盘下载拦截扩展）
 
-最后更新：2026-12-23 · 本地版本 **0.1.69** · 仓库 https://github.com/Jun081010/flux-cloud-extend
+最后更新：2026-12-23 · 已发布版本 **0.1.69** · 仓库 https://github.com/Jun081010/flux-cloud-extend
 
 这份文件是交接用的「现在到哪了」：已完成的能力、已知缺陷、架构关键点、取证方式、待办。
 设计与契约细节见 `PROJECT.md`，使用者文档见 `README.md`。
@@ -9,10 +9,10 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | 基于 main 的 afbdaa5（0.1.68）开发。0.1.69 尚未推送，未更新 v0.1.51 Release 附件。 |
+| 发布版本 | 已将 `573a981`（0.1.69）推送到 `main`。在 [v0.1.51 Release](https://github.com/Jun081010/flux-cloud-extend/releases/tag/v0.1.51) 追加安装包与校验文件，保留原有 30 个附件及历史说明。 |
 | 分享包 SHA256 | `FluxDown-Cloud-Extension-0.1.69.zip` · `f9266ba302d3c75eb33b04eaf2787313dae9565ee5d47763640ff8854bfc9778` |
 | 扩展版本 | 0.1.69，包版本、LinkSwift 构建标识、Edge 与 Chrome 两份 manifest 一致。 |
-| 自动验证 | 新提交尚无 GitHub CI、CodeQL 或远端附件摘要。 |
+| 自动验证 | `573a981` 的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51323730420) 与 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51323730471) 均通过。GitHub 回读的 ZIP（62,789,805 字节）与校验文件（103 字节）的大小、SHA256 均与本地一致。 |
 | 本地验证 | Windows，Node 26.13.0，Bun 1.4.5。原始提交同环境实跑 Bun 925 通过、1 跳过，Node 66 通过。新版 Bun 932 通过、1 跳过（缺引擎共享夹具），Node 74 通过（含 PikPak 服务 28 项）。类型检查、LinkSwift、百度页面桥均通过。 |
 | 构建 | Edge、Chrome 构建成功，ZIP 内两套扩展各 45 个文件均与本地构建逐一比对。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
@@ -240,7 +240,7 @@ git -C $clone push origin main
 1. 真实环境回归：刷新百度分享页后验证 0.1.64 不再显示 `analytics.pdf` 等假文件、`/share/list` 文件列表与转存下载（不再报 `errno 2`）；重载扩展后验证 X 首页 / 时间线未打开帖子时的原图、完整视频与文件嗅探、高价值资源不被噪声挤掉、界面不再出现原始 `port disconnected`；继续覆盖夸克 / 123 登录态下载与 B 站合并，逐项记录结果到本文件。
 1.1 0.1.66 真实拖拽回归：在 X 首页多视频网格与单视频卡片上，用 `Shift + 拖动` 拉内核小球拖到视频缩略图 / CSS 背景封面 / 多视频中的某一张，确认 FluxDown 收到对应视频（含音频）而非静帧、不误下其它视频；同时验证带文件直链的卡片下载的是文件而非缩略图。
 1.2 已完成：0.1.65 / 0.1.66 的 zip 与 `.zip.sha256` 已追加到最新 v0.1.51 Release（GitHub digest 与本地一致），推送后 CI / CodeQL 均 success。
-1.3 使用有权测试的小型 PikPak 多目录分享复测，核对选择的 ID、目标路径、文件大小、音轨及图片原始尺寸。发布时同步 main，更新已有 Release 的附件和说明，再核对 GitHub CI、CodeQL 和摘要。
+1.3 使用有权测试的小型 PikPak 多目录分享复测，核对选择的 ID、目标路径、文件大小、音轨及图片原始尺寸。
 2. PikPak 真实端到端回归：重载扩展后打开一个有效分享，验证面板列表、匿名完整下载、登录回退、首次转存授权与记忆、`/FluxDown` 移动、文件夹分享；结果写入本文件。
 3. zcode 等「拦不住」的下载：抓 `webRequest` 与 `downloads` 事件，判断是权限、时机还是站点自身下载方式。
 4. 网盘登录体验：评估「记住登录」提示与登录后自动续提链的覆盖范围（不引入凭证存储）。
