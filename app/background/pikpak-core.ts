@@ -58,6 +58,9 @@ export function senderPikPakPage(
     if (new URL(pageUrl).origin !== new URL(tabUrl).origin) {
       return { ok: false, error: "sender origin mismatch" };
     }
+    if (new URL(pageUrl).pathname !== new URL(tabUrl).pathname) {
+      return { ok: false, error: "PikPak 分享页面已切换，请重新选择文件。" };
+    }
   } catch {
     return { ok: false, error: "invalid sender url" };
   }

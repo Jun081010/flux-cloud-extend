@@ -1,4 +1,5 @@
 import type { CandidateRow, TabView } from "@/background/protocol";
+import { pikPakThumbnailKey } from "@/utils/pikpak";
 import { isCloudSharePageUrl } from "@/utils/cloud-sites";
 import { isP2PLink } from "@/utils/link-protocols";
 import { bestCandidateVariant } from "@/utils/media-candidates";
@@ -10,7 +11,7 @@ export type DropTarget =
   | { kind: "image"; url: string; tag: string; element: Element; mediaId: string | null }
   | { kind: "file"; url: string; tag: string; element: Element }
   | { kind: "share"; url: string; code: string | null; tag: string; element: Element }
-  | { kind: "pikpak"; nameHint: string | null; tag: string; element: Element }
+  | ({ kind: "pikpak"; nameHint: string | null; tag: string; element: Element } & PikPakHints)
   | { kind: "none"; reason: string };
 
 export interface DropCandidate {
@@ -475,43 +476,48 @@ export function isPikPakShareDocument(doc: Document = document): boolean {
 export interface PikPakNameMatchable {
   id: string;
   name: string;
+  parentId?: string;
+  thumbnailKey?: string;
+  isDir?: boolean;
 }
 
-/**
- * 把拖到的卡片文件名匹配到 PikPak 快照里的真实条目。
- * 规则：去首尾空白后完全一致优先；否则只允许「唯一」的扩展名不敏感匹配；
- * 文件夹在卡片文本里通常不带扩展名，允许唯一同名条目；多候选一律返回 null，绝不猜。
- */
+interface PikPakHints {
+  fileId?: string;
+  parentId?: string;
+  thumbnailKey?: string;
+  routeId?: string;
+}
+
+/** 只在本次快照中求交集。失效 ID、冲突线索和同名多候选都不能猜。 */
 export function matchPikPakItem<T extends PikPakNameMatchable>(
   nameHint: string | null,
   items: readonly T[],
+  hints: PikPakHints = {},
 ): T | null {
-  if (items.length === 0) return null;
-  const hint = (nameHint ?? "").replace(/\s+/g, " ").trim();
-  if (!hint) {
-    // 没有任何文件名线索时，只有「全部分享只有一个文件」才允许直接下；
-    // 目录也算条目，单文件预览页的封面拖拽才可能走到这里。
-    const files = items.filter((item) => !(item as { isDir?: boolean }).isDir);
-    return items.length === 1 && files.length === 1 ? items[0] : null;
+  let pool = items;
+  const route = hints.routeId ? items.find((item) => item.id === hints.routeId) : undefined;
+  if (hints.routeId && !route) return null;
+  if (route?.isDir) pool = pool.filter((item) => item.parentId === route.id);
+  else if (route) pool = [route];
+  if (hints.parentId !== undefined) pool = pool.filter((item) => item.parentId === hints.parentId);
+  if (hints.fileId) pool = pool.filter((item) => item.id === hints.fileId);
+  const cover = hints.thumbnailKey;
+  const knownCover = cover && items.some((item) => item.thumbnailKey === cover);
+  // 有可比的封面元数据时，旧卡片不能靠重名匹配到新文件。
+  if (cover && !knownCover && pool.some((item) => item.thumbnailKey)) return null;
+  if (knownCover) pool = pool.filter((item) => item.thumbnailKey === cover);
+  const name = nameHint?.trim();
+  if (name) {
+    pool = pool.filter((item) => item.name.trim() === name);
+  } else if (!hints.fileId && !knownCover && (route ? route.isDir : items.length !== 1 || items[0].isDir)) {
+    return null;
   }
-  const exact = items.filter((item) => item.name.trim() === hint);
-  if (exact.length === 1) return exact[0];
-  if (exact.length > 1) return null;
-  // 文件夹卡片通常只显示目录名，而快照里的名称可能带尾部斜杠或大小写差异。
-  const normalized = hint.toLowerCase().replace(/[\\/]+$/, "");
-  const byNormalized = items.filter((item) => item.name.trim().toLowerCase().replace(/[\\/]+$/, "") === normalized);
-  if (byNormalized.length === 1) return byNormalized[0];
-  if (byNormalized.length > 1) return null;
-  const loose = items.filter((item) => {
-    const name = item.name.trim();
-    return name.startsWith(hint) || hint.startsWith(name) || name.includes(hint) || hint.includes(name);
-  });
-  if (loose.length === 1) return loose[0];
-  return null;
+  return pool.length === 1 ? pool[0] : null;
 }
 
 const PIKPAK_FILE_NAME_PATTERN = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts|mp3|m4a|flac|wav|ape|ogg|pdf|docx?|xlsx?|pptx?|txt|epub|mobi|zip|rar|7z|tar|gz|iso|apk|exe|msi)(?:\s|$)/i;
-const PIKPAK_CARD_SELECTOR = ".file-item, [class*='file-item'], [class*='fileItem'], [class*='file-card'], [class*='fileCard'], [class*='FileCard'], [class*='FileItem']";
+const PIKPAK_CARD_SELECTOR = ".file-item, .fileItem, .FileItem, .file-card, .fileCard, .FileCard, .file-row, .file-preview, .preview-dialog, [role='dialog'], [data-file-id]";
+const PIKPAK_VARIANT_SELECTOR = "[class*='file-item'], [class*='fileItem'], [class*='file-card'], [class*='fileCard'], [class*='FileCard'], [class*='FileItem']";
 /** 缩略图容器的兜底选择器：只有找不到真正的卡片时才退到这里。 */
 const PIKPAK_FALLBACK_CARD_SELECTOR = "[data-file-event]";
 const PIKPAK_FILE_NAME_CAPTURE = new RegExp(
@@ -520,34 +526,41 @@ const PIKPAK_FILE_NAME_CAPTURE = new RegExp(
 );
 
 function cleanFileName(value: string | null | undefined): string | null {
-  const text = (value ?? "").replace(/\s+/g, " ").trim();
+  const text = (value ?? "").trim();
   if (!text || text.length > 400) return null;
   return text;
 }
 
 /**
- * PikPak 分享页的文件卡片没有文件 ID，也没有真实直链（封面是 screenshot 缩略图）。
+ * PikPak 分享页的文件卡片可能没有文件 ID 或真实直链（封面是 screenshot 缩略图）。
  * 这里只收集「用户拖到的那个卡片」的文件名线索：优先取标题属性，其次取卡片里的
  * `.name-box` / `.name`，最后才退到卡片文本；多文件网格里绝不能拿整页文本。
  */
 function pikPakNameHint(element: Element): { name: string | null; card: Element; found: boolean } {
   let card: Element | null = null;
+  let variant: Element | null = null;
   let fallbackCard: Element | null = null;
   let nameAnchor: Element | null = null;
   let current: Element | null = element;
   for (let depth = 0; depth < 12 && current; depth += 1) {
     if (!card && current.matches?.(PIKPAK_CARD_SELECTOR)) card = current;
+    if (!variant && current.matches?.(PIKPAK_VARIANT_SELECTOR)) variant = current;
     if (!fallbackCard && current.matches?.(PIKPAK_FALLBACK_CARD_SELECTOR)) fallbackCard = current;
     if (card) break;
     // 预览态：指针下的节点本身或近层祖先可能就在 name-box 里（文件名/标题条），
     // 此时即使还没走到整张卡片，也能直接拿到文件名。
-    if (!nameAnchor && (current.matches?.(".name-box, .name, [class*='name-box'], [class*='file-name']")
-      || current.getAttribute?.("title"))) {
+    if (!nameAnchor && current.matches?.(".name-box, .name, [class*='name-box'], [class*='file-name']")) {
       nameAnchor = current;
     }
     current = current.parentElement ?? null;
   }
+  card ??= variant;
   const scope: Element = card ?? fallbackCard ?? nameAnchor ?? element;
+  if (!card && !fallbackCard && !nameAnchor) return { name: null, card: scope, found: false };
+  if ((scope.querySelectorAll?.(".file-item, .file-card, [data-file-id]")?.length ?? 0) > 1) {
+    return { name: null, card: scope, found: false };
+  }
+  if ((scope.querySelectorAll?.(".name-box")?.length ?? 0) > 1) return { name: null, card: scope, found: false };
   const titleNode = scope.querySelector?.(
     ".name-box[title], [class*='name-box'][title], .name[title], [class*='file-name'][title], [class*='fileName'][title]",
   );
@@ -557,11 +570,14 @@ function pikPakNameHint(element: Element): { name: string | null; card: Element;
   const nodeText = cleanFileName(nameNode?.textContent ?? (scope.matches?.(".name-box, .name") ? scope.textContent : ""));
   if (nodeText && nodeText.length <= 400) return { name: nodeText, card: scope, found: true };
   const imgAlt = cleanFileName(scope.querySelector?.("img[alt]")?.getAttribute("alt"));
-  if (imgAlt) return { name: imgAlt, card: scope, found: true };
+  if (imgAlt && /\.[a-z0-9]{1,12}$/i.test(imgAlt)) return { name: imgAlt, card: scope, found: true };
   const text = cleanFileName((scope.textContent ?? "").slice(0, 400));
   if (text && PIKPAK_FILE_NAME_PATTERN.test(text)) {
     const match = text.match(PIKPAK_FILE_NAME_CAPTURE);
-    return { name: cleanFileName(match?.[1]) ?? text, card: scope, found: true };
+    if (!match || text.slice((match.index ?? 0) + match[0].length).match(PIKPAK_FILE_NAME_PATTERN)) {
+      return { name: null, card: scope, found: false };
+    }
+    return { name: cleanFileName(match[1]), card: scope, found: true };
   }
   return { name: null, card: scope, found: card !== null || fallbackCard !== null || nameAnchor !== null };
 }
@@ -576,10 +592,18 @@ export function resolveDropTargetAt(x: number, y: number, doc: Document = docume
   // PikPak 分享页：先于通用媒体/图片判断。封面图是 screenshot 缩略图、播放器可能只是
   // 预览流，都不能当作真实文件下载；只返回卡片级文件名提示，由面板用后端快照精确匹配。
   if (isPikPakShareDocument(doc)) {
-    const anchor = target ?? mediaAtPoint(x, y, doc) ?? imageAtPoint(x, y, doc)?.element ?? element;
-    const hint = pikPakNameHint(anchor);
+    // 以指针命中的卡片或对话框为边界，不能穿透预览遮罩去找背景网格。
+    const hint = pikPakNameHint(element);
     if (!hint.found) return { kind: "none", reason: "no-target" };
-    return { kind: "pikpak", nameHint: hint.name, tag: hint.card.localName, element: hint.card };
+    const card = hint.card;
+    const routeId = new URL(doc.location.href).pathname.split("/")[3] || undefined;
+    const parentId = card.closest?.("[data-parent-id]")?.getAttribute("data-parent-id") ?? undefined;
+    const fileId = card.closest?.("[data-file-id]")?.getAttribute("data-file-id")
+      || card.getAttribute("data-file-id") || undefined;
+    const img = card.querySelector?.("img");
+    const thumbnailKey = pikPakThumbnailKey(img?.currentSrc || img?.getAttribute("src"));
+    return { kind: "pikpak", nameHint: hint.name, tag: card.localName, element: card,
+      fileId, parentId, routeId, thumbnailKey };
   }
 
   if (target?.localName === "video" || target?.localName === "audio") {

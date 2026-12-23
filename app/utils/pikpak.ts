@@ -35,6 +35,8 @@ export interface PikPakEntry {
   kind: string;
   size?: number;
   parent_id?: string;
+  hash?: string;
+  thumbnailKey?: string;
 }
 
 export interface PikPakFolderPage {
@@ -367,6 +369,18 @@ function requiredString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+/** 只比较 PikPak 截图标识，忽略尺寸和签名。该值不得作为下载地址。 */
+export function pikPakThumbnailKey(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || !/\.mypikpak\.(com|net)$/i.test(url.hostname)) return undefined;
+    return /^\/v0\/screenshot-thumbnails\/([a-z0-9_-]{1,256})(?:\/|$)/i.exec(url.pathname)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 function normalizeEntry(value: unknown): PikPakEntry {
   if (!isRecord(value)) throw new PikPakError("PikPak 返回了无效的文件记录。");
   const id = requiredString(value.id);
@@ -380,12 +394,17 @@ function normalizeEntry(value: unknown): PikPakEntry {
     kind: requiredString(value.kind),
     size: Number.isFinite(normalizedSize) ? normalizedSize : undefined,
     parent_id: requiredString(value.parent_id) || undefined,
+    hash: typeof value.hash === "string" && /^[a-f0-9]{32,128}$/i.test(value.hash) ? value.hash.toLowerCase() : undefined,
+    thumbnailKey: pikPakThumbnailKey(value.thumbnail_link),
   };
 }
 
 function normalizePage(value: unknown): PikPakFolderPage {
   if (!isRecord(value)) throw new PikPakError("PikPak 返回了无效的目录数据。");
-  const rawFiles = Array.isArray(value.files) ? value.files : [];
+  if (!Array.isArray(value.files) || (value.next_page_token != null && typeof value.next_page_token !== "string")) {
+    throw new PikPakError("PikPak 目录分页数据无效，请刷新后重试。");
+  }
+  const rawFiles = value.files;
   return {
     files: rawFiles.map(normalizeEntry),
     next_page_token: requiredString(value.next_page_token) || undefined,
@@ -401,8 +420,21 @@ export function selectPikPakMediaCandidates(fileInfo: unknown): PikPakSelectedMe
   const medias = Array.isArray(fileInfo.medias) ? fileInfo.medias : [];
   const seen = new Set<string>();
   const output: PikPakSelectedMedia[] = [];
+  const excluded = new Set<string>();
+  for (const media of medias) {
+    if (!isRecord(media) || !isRecord(media.link) || !isHttpUrl(media.link.url)) continue;
+    if (media.is_visible === false || media.need_more_quota === true || media.is_origin === false
+      || (media.is_origin !== true && requiredString(media.media_name).toLowerCase() !== "original")) {
+      excluded.add(media.link.url);
+    }
+  }
   const push = (candidate: PikPakSelectedMedia): void => {
     if (!candidate.url || seen.has(candidate.url)) return;
+    if (candidate.isOriginal) {
+      const url = new URL(candidate.url);
+      if (excluded.has(candidate.url) || /thumbnail/i.test(url.hostname)
+        || /\/(?:screenshot-thumbnails|thumbnails|preview|segments?)\/|\.(?:m4s|mpd|m3u8)$|\/init(?:[-_.]\w+)*\.mp4$/i.test(url.pathname)) return;
+    }
     seen.add(candidate.url);
     output.push(candidate);
   };
@@ -411,7 +443,7 @@ export function selectPikPakMediaCandidates(fileInfo: unknown): PikPakSelectedMe
     if (!isRecord(raw) || !isRecord(raw.link) || !isHttpUrl(raw.link.url)) continue;
     if (raw.is_visible === false || raw.need_more_quota === true) continue;
     const original = raw.is_origin === true
-      || requiredString(raw.media_name).toLowerCase() === "original";
+      || (raw.is_origin === undefined && requiredString(raw.media_name).toLowerCase() === "original");
     if (!original) continue;
     push({
       url: raw.link.url,
@@ -538,6 +570,9 @@ async function probeRange(
     let chunk: ReadableStreamReadResult<Uint8Array>;
     try {
       chunk = await reader.read();
+      if (!chunk.done && (chunk.value.byteLength > 1 || !(await reader.read()).done)) {
+        return { ok: false, reason: "媒体地址未按请求返回单字节范围", needsLogin: false };
+      }
     } catch {
       return { ok: false, reason: "媒体地址响应体读取失败", needsLogin: false };
     } finally {
@@ -708,6 +743,7 @@ export class PikPakClient {
     const action = `${method}:${path}`;
     const send = async (captchaTokenValue: string, baseUrl: string) => this.fetcher(`${baseUrl}${path}?${buildQuery(params)}`, {
       method,
+      ...(method === "GET" ? { signal: AbortSignal.timeout(20_000) } : {}),
       headers: {
         "Accept": "application/json",
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -729,6 +765,7 @@ export class PikPakClient {
         response = await send(token, baseUrl);
         if (response.status < 500) break;
       } catch (error) {
+        if (error instanceof DOMException && error.name === "TimeoutError") throw new PikPakError("PikPak 目录或文件信息请求超时，请重试。");
         if (!isNetworkError(error)) throw error;
       }
     }
@@ -747,6 +784,7 @@ export class PikPakClient {
         response = await send(token, baseUrl);
         if (response.status < 500) break;
       } catch (error) {
+        if (error instanceof DOMException && error.name === "TimeoutError") throw new PikPakError("PikPak 目录或文件信息请求超时，请重试。");
         if (!isNetworkError(error)) throw error;
       }
     }

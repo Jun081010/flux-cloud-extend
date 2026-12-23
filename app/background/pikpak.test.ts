@@ -80,6 +80,11 @@ describe("PikPak background adapter", () => {
       .resolves.toMatchObject({ ok: false, error: "sender origin mismatch" });
   });
 
+  test("同源但标签已换到另一分享时拒绝旧快照请求", async () => {
+    const stale = { frameId: 0, url: "https://mypikpak.com/s/abc", tab: { id: 7, url: "https://mypikpak.com/s/def" } };
+    await expect(handlePikPakSnapshot(stale as Sender)).resolves.toMatchObject({ ok: false });
+  });
+
   test("snapshot is read-only, requires top-frame PikPak share page and never leaks credentials", async () => {
     await expect(handlePikPakSnapshot({ ...sender("https://mypikpak.com/s/abc"), frameId: 1 } as Sender))
       .resolves.toMatchObject({ ok: false, error: "top frame required" });

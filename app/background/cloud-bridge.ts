@@ -37,7 +37,7 @@ const BOOT_FILES = [
  * LinkSwift 补丁的构建标识：只换 channel 不会更新页面里已注入的旧代码，
  * 扩展升级后必须比对它，不一致时整包重装，否则旧版转存/直链逻辑会一直留在页面里。
  */
-const LINKSWIFT_BUILD_ID = "0.1.68";
+const LINKSWIFT_BUILD_ID = "0.1.69";
 const BAIDU_OAUTH_PATH = "/oauth/2.0/authorize";
 const LINKSWIFT_INIT = {
   code: "865746",

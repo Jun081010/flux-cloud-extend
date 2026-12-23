@@ -478,6 +478,9 @@ export interface CloudPageRequest {
 }
 
 export interface CloudPageFile {
+  /** PikPak 快照中的直接父目录和封面标识，不携带签名参数。 */
+  parentId?: string;
+  thumbnailKey?: string;
   id: string;
   name: string;
   size: number;

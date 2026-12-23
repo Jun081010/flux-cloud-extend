@@ -155,8 +155,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-native-hos
 - `Shift + 按住外层球拖动`超过阈值后拖出独立内核球；内核球可单独拖动，落到视频 / 图片 / 文件链接上松手即可直接发起下载；成功或拖回外层球收回，失败（含 DRM、仅限网页内、发送失败）保留内核球并弹 toast 提示。
 - 内核球落点识别顺序为媒体元素 → 图片 → 文件链接 → 当前文件页；只接受 `http(s)`，拒绝 `javascript:` / `mailto:` / `data:` / 纯锚点，并递归穿透开放 Shadow DOM。
 
+### PikPak 分享页
+
+在 `mypikpak.com/s/…` 或 `mypikpak.net/s/…` 打开分享后，点击悬浮球即可查看网盘目录，无须先播放视频。这里的浮动面板只显示分享条目，封面和网页静态资源不会混入列表。进入子目录后可勾选文件和文件夹，再选择是否递归下载。
+
+按住 Shift 从悬浮球拖到目标卡片或预览区域，确认高亮位置后松手。扩展会核对页面能提供的文件 ID、父目录、文件名和封面标识。若无法唯一定位，请在面板中进入对应目录后再勾选。空白处松手或取消拖拽不会沿用上一张卡片。
+
+扩展先尝试原文件直链并核对大小及首、中、尾字节。匿名访问受限时按页面提示登录，确需转存时再按提示决定是否允许。提交成功只表示任务已交给下载器，最终大小及音轨请以下载完成的文件为准。
+
 ## 兼容网盘
 
+- PikPak 分享：`mypikpak.com`、`mypikpak.net`
 - 百度网盘：`pan.baidu.com`、`yun.baidu.com`
 - 阿里云盘 / 阿里盘：`www.aliyundrive.com`、`www.alipan.com`
 - 移动云盘：`yun.139.com`、`caiyun.139.com`

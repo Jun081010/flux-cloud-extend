@@ -708,3 +708,26 @@ describe("PikPak 分享页落点", () => {
     ])).toBeNull();
   });
 });
+
+describe("PikPak 定位边界", () => {
+  const items = [
+    { id: "a", parentId: "first", name: "01.mp4", thumbnailKey: "cover-a" },
+    { id: "b", parentId: "second", name: "01.mp4", thumbnailKey: "cover-b" },
+    { id: "c", parentId: "first", name: "101.mp4" },
+  ];
+  test("用 ID、父目录或唯一封面区分同名文件", () => {
+    expect(matchPikPakItem("01.mp4", items, { fileId: "b" })?.id).toBe("b");
+    expect(matchPikPakItem("01.mp4", items, { parentId: "first" })?.id).toBe("a");
+    expect(matchPikPakItem(null, items, { thumbnailKey: "cover-b" })?.id).toBe("b");
+    expect(matchPikPakItem("01.mp4", items)).toBeNull();
+  });
+  test("过期、冲突、子串和跨目录线索均不得回退到其他目标", () => {
+    expect(matchPikPakItem("01.mp4", [items[2]])).toBeNull();
+    expect(matchPikPakItem("01.mp4", [items[0]], { thumbnailKey: "stale" })).toBeNull();
+    expect(matchPikPakItem("101.mp4", items, { fileId: "a" })).toBeNull();
+    expect(matchPikPakItem("101.mp4", items, { fileId: "gone" })).toBeNull();
+    expect(matchPikPakItem("101.mp4", items, { parentId: "second" })).toBeNull();
+    expect(matchPikPakItem("01.mp4", items, { fileId: "a", thumbnailKey: "cover-b" })).toBeNull();
+    expect(matchPikPakItem(null, items, { parentId: "second" })).toBeNull();
+  });
+});

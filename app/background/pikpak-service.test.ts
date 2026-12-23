@@ -25,6 +25,7 @@ interface MockShareFile {
   kind: string;
   size?: number;
   parentId?: string;
+  hash?: string;
 }
 
 const serviceUrl = new URL("./pikpak-service.ts", import.meta.url).href;
@@ -55,6 +56,9 @@ function fixture() {
   let now = 1_000;
   let driveFiles: Array<{ id: string; name: string; kind: string; size?: number }> = [];
   const state = {
+    duplicateRestore: false,
+    mismatch: false,
+    rejectBatch: 0,
     failIntegrity: false,
     integrityNetworkError: false,
     failAuth: false,
@@ -90,9 +94,9 @@ function fixture() {
         async getShareFileInfo(input) {
           clientCalls.push({ method: "getShareFileInfo", input: { ...input } });
           return {
-            id: input.fileId,
+            id: state.mismatch ? "wrong" : input.fileId,
             name: input.fileId,
-            size: input.fileId === "folder-file" ? 20 : 10,
+            size: shareFiles.find((file) => file.id === input.fileId)?.size,
             web_content_link: `https://cdn.mypikpak.com/share/${input.fileId}.bin`,
             ...(state.useOriginalMedia ? {
               medias: [{
@@ -113,8 +117,9 @@ function fixture() {
             })
             : input.fileIds.map((id) => {
               const source = shareFiles.find((entry) => entry.id === id);
-              return { id: `new-${id}`, name: source?.name ?? "same.bin", kind: "drive#file", size: source?.size };
+              return { id: `new-${id}`, hash: source?.hash, name: source?.name ?? "same.bin", kind: "drive#file", size: source?.size };
             });
+          if (state.duplicateRestore && driveFiles[0]) driveFiles.push({ ...driveFiles[0], id: "unrelated" });
           return state.restoreWithTrace ? Object.fromEntries(input.fileIds.map((id) => [id, `own-${id}`])) : {};
         },
         async getOwnFile(fileId) {
@@ -122,7 +127,7 @@ function fixture() {
           return {
             id: fileId,
             name: "same.bin",
-            size: fileId === "own-folder-file" ? 20 : 10,
+            size: driveFiles.find((file) => file.id === fileId)?.size,
             web_content_link: `https://cdn.mypikpak.com/own/${fileId}.bin`,
           };
         },
@@ -162,6 +167,7 @@ function fixture() {
     },
     async download(items, requestContext) {
       downloads.push({ items, ...requestContext });
+      if (state.rejectBatch === downloads.length) return { success: false, sent: 0, failed: 0 };
       return { success: true, sent: items.length, failed: 0 };
     },
     async sleep() {
@@ -174,6 +180,7 @@ function fixture() {
 
   return {
     service,
+    state,
     downloads,
     storageKeys,
     logValues,
@@ -359,15 +366,17 @@ describe("PikPakDownloadService", () => {
     assert.equal(state.clientCalls.some((call) => call.method === "listDrive"), false);
   });
 
-  test("allow 记忆后：转存 trace 缺失时用网盘快照差异兜底", async () => {
+  test("allow 记忆后：缺少转存映射时只读取唯一摘要相同的新增文件，不移动", async () => {
     const state = fixture();
     state.consent = "allow";
     state.failIntegrity = true;
     state.restoreWithTrace = false;
+    state.shareFiles = [{ id: "root-file", name: "same.bin", kind: "drive#file", size: 10, hash: "a".repeat(40) }];
     const result = await state.service.handle({ op: "download", ids: ["root-file"] }, context);
     assert.equal(result.ok, true);
     assert.equal(result.sent, 1);
     assert.equal(state.downloads[0].items[0].url, "https://cdn.mypikpak.com/own/new-root-file.bin");
+    assert.equal(state.clientCalls.some((call) => call.method === "moveFiles"), false);
   });
 
   test("当前目录非递归只下载直接子文件，多选目录递归展开", async () => {
@@ -471,6 +480,7 @@ describe("PikPakDownloadService", () => {
     const nested = result.items?.find((item) => item.id === "folder-file");
     assert.equal(nested?.isDir, false);
     assert.equal(nested?.size, 20);
+    assert.equal(nested?.parentId, "folder");
     assert.deepEqual(
       result.items?.find((item) => item.id === "folder")?.isDir,
       true,
@@ -508,4 +518,91 @@ describe("PikPakDownloadService", () => {
     assert.equal(state.clientCalls.some((call) => call.method === "restoreFiles"), false);
     assert.equal(state.downloads.length, 0);
   });
+});
+
+test("指定失效 ID 或空选择不能扩大到整个分享", async () => {
+  const f = fixture();
+  for (const req of [{ op: "auto" }, { op: "download" }, { op: "list" }]) {
+    assert.equal((await f.service.handle(req, { ...context, pageUrl: context.pageUrl + "/gone" })).ok, false);
+  }
+  assert.equal((await f.service.handle({ op: "download", ids: [] }, context)).ok, false);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("只下载指定子目录内的同名文件，拒绝跨目录请求和错误详情 ID", async () => {
+  const f = fixture();
+  const req = { op: "download", folderId: "folder", ids: ["folder-file"] };
+  assert.equal((await f.service.handle(req, context)).sent, 1);
+  assert.equal(f.downloads[0].items[0].relativePath, "folder");
+  assert.equal((await f.service.handle({ ...req, ids: ["root-file"] }, context)).ok, false);
+  f.state.mismatch = true;
+  assert.equal((await f.service.handle(req, context)).ok, false);
+  assert.equal(f.downloads.length, 1);
+});
+
+test("自动下载授权确认后立即续跑，只有已提交的请求才去重", async () => {
+  const f = fixture();
+  f.failIntegrity = true;
+  assert.equal((await f.service.handle({ op: "auto" }, context)).needsConsent, true);
+  assert.equal((await f.service.handle({ op: "auto", consent: "allow" }, context)).sent, 2);
+  assert.equal(f.downloads.length, 1);
+});
+
+test("末批拒收且计数为零时不能把部分送达报成成功", async () => {
+  const f = fixture();
+  f.shareFiles = Array.from({ length: 101 }, (_, i) => ({ id: "f" + i, name: i + ".jpg", kind: "drive#file", size: 42 }));
+  f.state.rejectBatch = 2;
+  const result = await f.service.handle({ op: "auto" }, context);
+  assert.equal((await f.service.handle({ op: "auto" }, context)).ok, false);
+  assert.equal(f.downloads.length, 2);
+  assert.equal(result.ok, false);
+  assert.equal(result.sent, 100);
+  assert.equal(result.failed, 1);
+});
+
+test("根目录首屏不遍历子目录，完整快照不能复用半棵树", async () => {
+  const f = fixture();
+  const list = await f.service.handle({ op: "list" }, context);
+  assert.deepEqual(list.items.map((entry) => entry.id), ["folder", "root-file"]);
+  assert.equal(f.clientCalls.filter((call) => call.method === "listFolder").length, 1);
+  const snapshot = await f.service.handle({ op: "snapshot" }, context);
+  assert.equal(snapshot.items.length, 3);
+  assert.equal(snapshot.items.find((entry) => entry.id === "folder-file").parentId, "folder");
+});
+
+test("转存缺少明确映射且出现同名同大小文件时不移动、不提交", async () => {
+  const f = fixture();
+  f.failIntegrity = true;
+  f.restoreWithTrace = false;
+  f.shareFiles = [{ id: "root-file", name: "same.bin", kind: "drive#file", size: 10, hash: "a".repeat(40) }];
+  f.state.duplicateRestore = true;
+  f.consent = "allow";
+  const result = await f.service.handle({ op: "download", ids: ["root-file"] }, context);
+  assert.equal(result.ok, false);
+  assert.equal(f.clientCalls.some((call) => call.method === "moveFiles"), false);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("重复 ID 或未知类型不能生成可供下载的快照", async () => {
+  for (const kind of ["drive#file", "unknown"]) {
+    const f = fixture();
+    f.shareFiles = [
+      { id: "one", name: "a.pdf", kind: "drive#file", size: 10 },
+      { id: kind === "unknown" ? "two" : "one", name: "b.pdf", kind, size: 10 },
+    ];
+    assert.equal((await f.service.handle({ op: "snapshot" }, context)).ok, false);
+    assert.equal(f.downloads.length, 0);
+  }
+});
+
+test("单个同名同大小新增文件缺少摘要时也不能移动或下载", async () => {
+  const f = fixture();
+  f.failIntegrity = true;
+  f.restoreWithTrace = false;
+  f.consent = "allow";
+  const result = await f.service.handle({ op: "download", ids: ["root-file"] }, context);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /映射/);
+  assert.equal(f.clientCalls.some((call) => call.method === "moveFiles"), false);
+  assert.equal(f.downloads.length, 0);
 });

@@ -5,6 +5,7 @@ import {
   PikPakClient,
   PikPakError,
   pikPakCaptchaSign,
+  pikPakThumbnailKey,
   checkPikPakMediaIntegrity,
   selectPikPakMedia,
   selectPikPakMediaCandidates,
@@ -429,4 +430,36 @@ describe("PikPak 转存任务", () => {
     await expect(failed.restoreFiles({ shareId: "s", passCodeToken: "p", fileIds: ["share-file"] }))
       .rejects.toThrow("quota exceeded");
   });
+});
+
+test("封面只取标识，忽略签名、尺寸及不可信域名", () => {
+  expect(pikPakThumbnailKey("https://sg-thumbnail-drive.mypikpak.com/v0/screenshot-thumbnails/abc/720?x=example")).toBe("abc");
+  expect(pikPakThumbnailKey("https://notmypikpak.com/v0/screenshot-thumbnails/abc/720")).toBeUndefined();
+});
+
+test("原始标记冲突、预览流别名、封面和初始化段均不算原件", () => {
+  const preview = "https://cdn.mypikpak.com/video";
+  const candidates = selectPikPakMediaCandidates({
+    web_content_link: preview,
+    medias: [{ is_origin: false, media_name: "Original", link: { url: preview } }],
+  });
+  expect(candidates.some((entry) => entry.isOriginal)).toBe(false);
+  for (const path of ["screenshot-thumbnails/image", "init.mp4", "track.m4s", "playlist.m3u8"]) {
+    expect(selectPikPakMediaCandidates({ web_content_link: "https://cdn.mypikpak.com/" + path })).toEqual([]);
+  }
+});
+
+test("单字节 Range 响应体超长时停止", async () => {
+  const result = await checkPikPakMediaIntegrity("https://cdn.example/file", {
+    size: 10,
+    fetch: async () => new Response("xx", { status: 206, headers: { "Content-Range": "bytes 0-0/10" } }),
+  });
+  expect(result).toMatchObject({ ok: false, needsLogin: false });
+});
+
+test("目录类型或分页令牌异常时不返回不完整列表", async () => {
+  for (const page of [{ files: {} }, { files: [], next_page_token: 1 }]) {
+    const client = createClient([jsonResponse({ captcha_token: "fixture" }), jsonResponse(page)]);
+    await expect(client.listFolder({ shareId: "s", passCodeToken: "" })).rejects.toThrow(/分页/);
+  }
 });

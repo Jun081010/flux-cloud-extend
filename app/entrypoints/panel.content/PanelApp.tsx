@@ -181,6 +181,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   const cloudShareAuto = cloudVendor ? supportsCloudShareAutoDownload(cloudVendor.id) : false;
   const currentShareUrl = cloudSharePage ? cloudShareUrl(location.href) : null;
   const isPikPakPage = cloudVendor?.id === "pikpak";
+  const pikpakShare = isPikPakPage && cloudSharePage;
   const cloudBrowsable = (cloudVendor?.id === "pan123" || cloudVendor?.id === "baidu" || isPikPakPage) && cloudSharePage;
 
   const [config, setConfig] = useState<PageConfig | null>(null);
@@ -228,6 +229,9 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   const lastCoreRelease = useRef(0);
   const cloudHintShown = useRef(false);
   const cloudLoaded = useRef(false);
+  const pikpakBusy = useRef(false);
+  const pikpakListing = useRef(0);
+  const pikpakLocation = useRef(location.href);
   const pikpakAutoSent = useRef(false);
 
   const applyCloudResult = (res: { ok: boolean; items?: CloudPageFile[]; path?: string[]; canUp?: boolean; error?: string } | null) => {
@@ -362,7 +366,8 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   };
 
   const applyPikPakResult = (result: PikPakPageResult | null): boolean => {
-    setCloudError(result?.error ? normalizeCloudError(result.error) : null);
+    if (!result) return false;
+    setCloudError(result.error ? normalizeCloudError(result.error) : null);
     setCloudStale(isStaleContext(result?.error));
     if (result?.ok) {
       setCloudItems(result.items ?? []);
@@ -377,42 +382,47 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   };
 
   const clearPikPakAutoMarker = async (): Promise<void> => {
-    const storageKey = `cloud.linkswift:pikpak:${CLOUD_AUTO_SHARE_STORAGE_KEY}`;
-    await browser.storage.local.remove(storageKey).catch(() => undefined);
     const url = new URL(location.href);
     if (url.searchParams.has("fluxdown_auto")) {
       url.searchParams.delete("fluxdown_auto");
       window.history.replaceState(null, "", url.href);
+      pikpakLocation.current = location.href;
     }
   };
 
   const loadPikPakFolder = async (folderId?: string): Promise<void> => {
-    if (!isPikPakPage || cloudLoading) return;
+    if (!isPikPakPage) return;
+    const serial = ++pikpakListing.current;
+    const startUrl = location.href;
     setCloudLoading(true);
+    setCloudError(null);
     const result = await pikpakPageRequest(folderId === undefined
       ? { op: "list" }
       : { op: "list", folderId });
+    if (serial !== pikpakListing.current || location.href !== startUrl) return;
     setCloudLoading(false);
     applyPikPakResult(result);
   };
 
   const goPikPakUp = async (): Promise<void> => {
     if (!isPikPakPage || cloudLoading || !cloudCanUp) return;
-    setCloudLoading(true);
-    const result = await pikpakPageRequest({ op: "list", folderId: pikpakParentId ?? "" });
-    setCloudLoading(false);
-    applyPikPakResult(result);
+    await loadPikPakFolder(pikpakParentId ?? "");
   };
 
   const runPikPakDownload = async (request: PikPakRequestSpec): Promise<PikPakPageResult | null> => {
-    if (pikpakDownloading) {
+    if (pikpakBusy.current || pikpakLocation.current !== location.href || pikpakDownloading) {
       showToast(t("float.pikpakBusy"), "info");
       return null;
     }
+    const startUrl = location.href;
+    pikpakBusy.current = true;
     setPikpakDownloading(true);
     setPikpakOutcome(null);
+    setPikpakPending(null);
     const result = await pikpakPageRequest(request);
+    pikpakBusy.current = false;
     setPikpakDownloading(false);
+    if (location.href !== startUrl) return null;
     if (result?.ok) {
       setPikpakOutcome({
         kind: "info",
@@ -452,7 +462,10 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     } else {
       setPikpakOutcome({
         kind: "info",
-        text: result?.message || result?.error || t("panel.cloudLoadFailed"),
+        text: result?.sent
+          ? t("panel.pikpakResult", { sent: String(result.sent), failed: String(result.failed ?? 0) })
+            + " " + (result.message || result.error || "")
+          : result?.message || result?.error || t("panel.cloudLoadFailed"),
       });
     }
     if (request.op === "auto") {
@@ -505,9 +518,33 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     };
   }, []);
 
-  // 打开面板时读取当前网盘分享目录（同一页面只自动读一次）。
+  // 单页导航后丢弃旧目录、选择和待授权请求，避免跨分享复用。
   useEffect(() => {
-    if (!open || !cloudBrowsable || cloudLoaded.current) return;
+    if (!isPikPakPage) return;
+    const sync = () => {
+      if (pikpakLocation.current === location.href) return;
+      pikpakLocation.current = location.href;
+      pikpakListing.current++;
+      setCloudItems([]);
+      setCloudPath([]);
+      setCloudCanUp(false);
+      setCloudLoading(false);
+      setCloudError(null);
+      setPikpakFolderId("");
+      setPikpakParentId(null);
+      setPikpakPending(null);
+      setPikpakSelected([]);
+      setPikpakOutcome(null);
+      if (open && isCloudSharePageUrl(location.href)) void loadPikPakFolder();
+    };
+    sync();
+    const timer = window.setInterval(sync, 500);
+    return () => window.clearInterval(timer);
+  }, [open, isPikPakPage]);
+
+  // 每次打开 PikPak 面板都按当前页面刷新，其余站点保留原有行为。
+  useEffect(() => {
+    if (!open || !cloudBrowsable || (!pikpakShare && cloudLoaded.current)) return;
     cloudLoaded.current = true;
     void loadCloudDir("list");
   }, [open, cloudBrowsable]);
@@ -518,13 +555,16 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     const url = new URL(location.href);
     const storageKey = `cloud.linkswift:pikpak:${CLOUD_AUTO_SHARE_STORAGE_KEY}`;
     const run = async (): Promise<void> => {
-      let marker = url.searchParams.get("fluxdown_auto") === "1";
-      if (!marker) {
-        const stored = await browser.storage.local.get(storageKey).catch(() => ({}) as Record<string, unknown>);
-        marker = cloudAutoShareMatches(stored[storageKey], location.href);
-      }
-      if (!marker || pikpakAutoSent.current) return;
+      // 网址参数本身不能代表用户的下载操作。只消费扩展刚保存的同一分享记录。
+      const stored = await browser.storage.local.get(storageKey).catch(() => ({}) as Record<string, unknown>);
+      if (url.href !== location.href || pikpakAutoSent.current || !cloudAutoShareMatches(stored[storageKey], url.href)) return;
       pikpakAutoSent.current = true;
+      try {
+        await browser.storage.local.remove(storageKey);
+      } catch {
+        return;
+      }
+      if (url.href !== location.href) return;
       const result = await runPikPakDownload({ op: "auto", recursive: true });
       if (result?.ok) return;
       if (result?.needsLogin || result?.needsConsent) {
@@ -595,7 +635,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   // openPanel（浮钮菜单）不受球可见性约束：只要有视图就允许打开面板
   if (!view) return null;
 
-  const count = badgeCount(view);
+  const count = pikpakShare ? cloudItems.length : badgeCount(view);
 
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0 || !dotRef.current) return;
@@ -685,42 +725,41 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       return !!res?.ok;
     }
     if (target.kind === "pikpak") {
-      // PikPak 分享页没有真实文件直链（封面只是 screenshot 缩略图），
-      // 只能按拖到的卡片文件名去匹配后台只读快照里的真实文件 ID，再走既有下载流程。
-      const snapshot = await sendAction<"pikpakSnapshot">({ action: "pikpakSnapshot" }).catch(() => null);
+      if (pikpakBusy.current) {
+        showToast(t("float.pikpakBusy"), "info");
+        return false;
+      }
+      const startUrl = location.href;
+      pikpakBusy.current = true;
+      const snapshot = await sendAction<"pikpakSnapshot">({ action: "pikpakSnapshot" })
+        .catch((error) => ({ ok: false, error: normalizeCloudError(error) } as PikPakPageResult));
+      pikpakBusy.current = false;
+      if (location.href !== startUrl) return false;
       if (!snapshot?.ok) {
-        if (snapshot?.needsLogin || snapshot?.needsConsent || snapshot?.incompletePreview) {
-          setPikpakOutcome(
-            snapshot.needsLogin
-              ? { kind: "login", text: t("panel.pikpakNeedsLoginDetail") }
-              : snapshot.needsConsent
-                ? { kind: "consent", text: t("panel.pikpakConsentPrompt") }
-                : { kind: "incomplete", text: t("panel.pikpakIncompletePreview") },
-          );
-          setOpen(true);
-          return false;
-        }
-        showToast(t("float.pikpakSnapshotFailed"), "error");
+        setPikpakPending(null);
+        setPikpakOutcome({
+          kind: snapshot?.needsLogin ? "login" : "info",
+          text: snapshot?.needsLogin ? t("panel.pikpakNeedsLoginDetail")
+            : snapshot?.error || t("float.pikpakSnapshotFailed"),
+        });
+        setOpen(true);
         return false;
       }
-      const entries = snapshot.items ?? [];
-      if (entries.length === 0) {
-        showToast(t("float.pikpakItemMissing"), "error");
-        return false;
-      }
-      const item = matchPikPakItem(target.nameHint, entries);
+      const item = matchPikPakItem(target.nameHint, snapshot.items ?? [], target);
       if (!item) {
-        showToast(t("float.pikpakItemMissing"), "error");
+        setPikpakPending(null);
+        setPikpakOutcome({ kind: "info", text: t("float.pikpakItemMissing") });
+        setOpen(true);
         return false;
       }
       const result = await runPikPakDownload({
         op: "download",
+        folderId: item.parentId,
         ids: [item.id],
         recursive: item.isDir,
       });
-      if (result?.ok) return (result.sent ?? 0) > 0;
-      if (result?.needsConsent || result?.needsLogin || result?.incompletePreview) setOpen(true);
-      return false;
+      if (!result?.ok) setOpen(true);
+      return !!result?.ok && (result.sent ?? 0) > 0;
     }
     if (target.kind === "file") return sendUrls(target.url);
 
@@ -828,11 +867,10 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       setCore(null);
       return;
     }
-    // 先按松手坐标重新解析；内核被 pointer capture 时 elementFromPoint 可能命中内核自身
-    // （返回 none / no-element），这时回退到拖动过程中最后一次有效落点（含 PikPak 文件名提示）。
+    // PikPak 只认松手时的实际落点。不能从空白、遮罩或已复用节点回退到旧卡片。
     const fresh = resolveDropTargetAt(pointer.x, pointer.y);
     const feedbackTarget = dropFeedback?.target;
-    const target = fresh.kind !== "none"
+    const target = fresh.kind !== "none" || pikpakShare || feedbackTarget?.kind === "pikpak"
       ? fresh
       : feedbackTarget && feedbackTarget.kind !== "none"
         ? feedbackTarget
@@ -918,9 +956,9 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     setY(Math.max(20, Math.min(window.innerHeight - 56, d.startTop + (e.clientY - d.startY))));
   };
 
-  const endDrag = () => {
+  const endDrag = (event: PointerEvent) => {
     if (coreDrag.current.active) {
-      finishCore(null);
+      finishCore(event);
       return;
     }
     const d = drag.current;
@@ -934,6 +972,13 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     setY(nextY);
     setDragLeft(null);
     void browser.storage.local.set({ [DOT_POS_KEY]: { y: nextY, side: nextSide } });
+  };
+
+  const cancelDrag = (event: PointerEvent) => {
+    if (!coreDrag.current.active) return endDrag(event);
+    coreDrag.current.active = false;
+    setCore(null);
+    setDropFeedback(null);
   };
 
   const hideDot = () => {
@@ -967,7 +1012,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
-        onPointerCancel={endDrag}
+        onPointerCancel={cancelDrag}
         onClick={() => {
           if (performance.now() - lastCoreRelease.current < 300) return;
           if (!drag.current.didDrag) {
@@ -1012,7 +1057,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
             onPointerDown={onCorePointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onCorePointerUp}
-            onPointerCancel={onCorePointerUp}
+            onPointerCancel={cancelDrag}
           />
         );
       })() : null}
@@ -1022,12 +1067,12 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
           <Icon name="logo" size={16} class="logo" />
           <span class="title">FluxDown</span>
           <span class="resource-count">{count > 0 ? `${count} ${t("panel.resources")}` : ""}</span>
-          <IconButton
+          {!pikpakShare && <IconButton
             icon="trash"
             label={t("panel.clearResourcesTitle")}
             size={14}
             onClick={() => void sendAction<"clearResources">({ action: "clearResources" })}
-          />
+          />}
           <IconButton icon="eyeOff" label={t("panel.hideDot")} size={14} onClick={hideDot} />
           <IconButton icon="close" label={t("panel.collapse")} size={14} onClick={() => setOpen(false)} />
         </div>
@@ -1101,13 +1146,13 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
               {isPikPakPage && pikpakOutcome ? (
                 <div class={`fd-cloud-status${pikpakOutcome.kind === "consent" || pikpakOutcome.kind === "denied" ? " fd-pikpak-consent" : " fd-pikpak-info"}`}>
                   <span>{pikpakOutcome.text}</span>
-                  {pikpakOutcome.kind === "consent" ? (
+                  {pikpakOutcome.kind === "consent" && pikpakPending ? (
                     <>
                       <button
                         type="button"
                         disabled={pikpakDownloading}
                         onClick={() => void runPikPakDownload({
-                          ...(pikpakPending ?? { op: "download", folderId: pikpakFolderId, recursive: pikpakRecursive }),
+                          ...pikpakPending,
                           consent: "allow",
                         })}
                       >
@@ -1117,7 +1162,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
                         type="button"
                         disabled={pikpakDownloading}
                         onClick={() => void runPikPakDownload({
-                          ...(pikpakPending ?? { op: "download", folderId: pikpakFolderId, recursive: pikpakRecursive }),
+                          ...pikpakPending,
                           consent: "deny",
                         })}
                       >
@@ -1179,7 +1224,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
               ) : null}
             </div>
           ) : null}
-          {open ? <ResourceList view={view} density="compact" showSearch={false} /> : null}
+          {open && !pikpakShare ? <ResourceList view={view} density="compact" showSearch={false} /> : null}
         </div>
       </div>
       <ToastHost />
