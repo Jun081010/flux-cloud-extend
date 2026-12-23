@@ -1,9 +1,8 @@
 # FluxDown 云盘下载拦截扩展（分享版 {{VERSION}}）
 
-在 FluxDown 官方浏览器扩展基础上，增加网盘直链解析、资源嗅探与「悬浮球内核拖拽下载」，
-并把朋友电脑上最容易缺的两样东西一起打包：**下载桥注册脚本**和 **FFmpeg**。
+下载 [最新安装包与校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/latest) 时，请按文件名选择 `FluxDown-Cloud-Extension-{{VERSION}}.zip`。发布标签可能沿用早期版本，GitHub 自动提供的 `Source code` 不含完整安装程序。
 
-整个安装过程只需要双击一个文件。
+请先安装并启动 [FluxDown 桌面端](https://github.com/zerx-lab/FluxDown)，再解压扩展安装包并双击根目录的 **一键安装.cmd**。
 
 ## 这个包里有什么
 
@@ -24,7 +23,7 @@
 - 已安装 **FluxDown 桌面端**（下载器本体，不在本包内）：
   https://github.com/zerx-lab/FluxDown
 
-## 30 秒安装
+## 首次安装
 
 1. 把压缩包解压到**一个不会被随手删掉的目录**（例如 `D:\Tools\FluxDownCloud`）。
 2. 双击根目录的 **`一键安装.cmd`**。
@@ -83,6 +82,12 @@ B 站、X 等「画面与声音分开传输」的视频只会下到画面。
 - `Shift` + 拖动球体：拖出 14px 内核小球。
 - 打开 123 云盘分享页后点击球体：面板直接列出网盘目录，可进入文件夹、返回上级，
   文件右侧「下载」会通过网盘官方接口把直链发送给 FluxDown。
+
+**PikPak 分享页**
+
+点击悬浮球即可查看目录，无须先播放视频。按住 Shift 从悬浮球拖到文件卡片或预览区域，确认高亮后松手。无法唯一定位时，请进入对应目录勾选文件。勾选文件夹后可选择是否递归下载。
+
+扩展先尝试获取原文件，访问受限时再提示登录或询问是否允许转存。下载完成后，请在 FluxDown 中核对文件名、大小及音轨。
 
 **内核小球拖拽下载**：
 
@@ -168,7 +173,7 @@ Edge 的侧载扩展 ID 与「加载路径」绑定。移动或删除扩展目�
 反馈问题前先取这三样，比截图更有用：
 
 1. **侧边栏「诊断」页**：右键悬浮球（或点扩展图标）打开侧边栏 →「诊断」。这里能看到扩展 ID（点「复制」）、连接状态，以及最近一次连不上的归类原因（扩展 ID 不在白名单 / 没找到下载桥 / 清单损坏）。
-2. **连接诊断 JSON**：「诊断」页底部点「导出连接诊断」，会下载 `fluxdown-connection-diagnostics-<时间>.json`。URL、路径、凭据在导出前已脱敏，可以放心发。
+2. **连接诊断 JSON**：「诊断」页底部点「导出连接诊断」，会下载 `fluxdown-connection-diagnostics-<时间>.json`。分享前请检查并遮盖个人路径、账号、链接参数等敏感信息。
 3. **安装日志**：`%LOCALAPPDATA%\FluxDownCloudExtension\logs\install-<时间>.log`（每次运行 `一键安装.cmd` 都会生成）。里面有每一步结果、解析到的扩展 ID、白名单回读校验结果，末尾一行 `SUMMARY` 是机器可读的汇总。
 
 安装脚本现在会在写完白名单后**回读校验** `allowed_origins`；不匹配会直接报错，不会出现「显示成功但文件没改」。
@@ -176,7 +181,7 @@ Edge 的侧载扩展 ID 与「加载路径」绑定。移动或删除扩展目�
 ## 网盘登录与会话
 
 - 扩展不保存网盘账号、密码或 Cookie 副本，登录状态由浏览器自身的 Cookie 持久化。
-- 首次使用请在浏览器中登录一次，并勾选「记住登录 / 保持登录」。
+- 需要登录时请在网盘官网完成登录。PikPak 公开分享会先尝试匿名访问。
 - 百度网盘分享页未登录时会保留自动标志并持续等待，登录完成后自动继续提链，最多等待 10 分钟。
 - 若登录后仍未开始，把分享链接重新拖到内核小球上一次。
 
@@ -202,14 +207,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -Wha
 ## 校验下载包
 
 压缩包旁边有同名的 `.zip.sha256` 文件，内容为 `<sha256>  <zip 文件名>`。
-在解压目录执行下面命令核对（把文件名换成实际下载的名字）：
+将 ZIP 与校验文件放在同一目录，在该目录打开 PowerShell 并运行以下命令。
 
 ```powershell
 certutil -hashfile .\FluxDown-Cloud-Extension-{{VERSION}}.zip SHA256
 Get-Content .\FluxDown-Cloud-Extension-{{VERSION}}.zip.sha256
 ```
 
-两行哈希应完全一致。包内 `tools\ffmpeg\SHA256SUMS.txt` 记录了随包 FFmpeg 的哈希。
+比较两条命令输出的 SHA256 值，忽略大小写。包内 `tools\ffmpeg\SHA256SUMS.txt` 记录了随包 FFmpeg 的哈希。
 
 ## 许可
 

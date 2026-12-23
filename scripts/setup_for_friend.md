@@ -1,201 +1,49 @@
-﻿# FluxDown 网盘下载拦截扩展：朋友一键安装说明
+# FluxDown Cloud 安装指南
 
-> 说明：本安装包直接分享给朋友时，请让朋友解压到自己能找到的文件夹，不要用鼠标选中
-> 整包复制后粘贴到 C:\ 根目录那种「跨盘符/深层路径」。路径里最好只有英文、数字、横杠、
-> 下划线，不要有中文、空格、括号，否则部分脚本在 Windows 10/11 里可能遇到权限/解析问题。
+**[下载 0.1.69 安装包](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.69.zip)** · [校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.69.zip.sha256) · [最新发布](https://github.com/Jun081010/flux-cloud-extend/releases/latest)
 
-## 一句话总览
+适用于 Windows 10 / 11 上的 Microsoft Edge 和 Google Chrome。先安装 [FluxDown 桌面端](https://github.com/zerx-lab/FluxDown)，启动后启用浏览器扩展连接。安装包内含扩展、下载桥注册脚本和 FFmpeg。
 
-朋友只需要做三件事：
+## 选对文件
 
-1. 浏览器里加载扩展。
-2. 双击运行安装包里的「一键安装」批处理，把扩展自动注册到 FluxDown 桌面端。
-3. 按提示完成浏览器重启和 FluxDown 登录后，用网盘链接测试。
+发布页标题为 **v0.1.69 · PikPak 下载增强版**。为了保留历史链接，标签仍为 `v0.1.51`。在附件中选择 `FluxDown-Cloud-Extension-0.1.69.zip`。GitHub 自动提供的 `Source code` 是旧标签的源码，里面没有一键安装入口。
 
-## 你需要提前准备的东西
+如需核对文件，请将 ZIP 和同名的 `.zip.sha256` 放在同一文件夹，在该文件夹打开 PowerShell 并运行以下命令。
 
-1. **FluxDown 桌面端已经安装**。本扩展是为 FluxDown 提供下载拦截/直链/资源嗅探能力，不是单独替代 FluxDown。
-2. **一台 Windows 10 或 Windows 11 电脑**。
-3. **浏览器**：Microsoft Edge 或 Google Chrome。
+```powershell
+$zip = 'FluxDown-Cloud-Extension-0.1.69.zip'
+$expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq $expected
+```
 
-> 如果对下面这些词不理解：
-> - 扩展 = 浏览器插件
-> - Native Messaging = 浏览器插件和桌面程序之间交换下载任务的机制
-> - 提取码 = 网盘分享链接里的解压密码，很多网盘分享需要它才能拿到下载链接
-> - 直链 = 秒传/分享链接，浏览器可以直接拿到文件真实下载连接
+结果应为 `True`。若为 `False`，请先检查两个文件的版本是否一致，再重新下载。
 
-## 第一步：解压安装包
+## 首次安装
 
-1. 右键点击 FluxDown-Cloud-Extension-0.1.39.zip，选择 **全部解压缩**。
-2. 解压到的目标文件夹建议这样取名，例如：
-   - C:\FluxDown-Cloud-Extension-0.1.39
-   - D:\Soft\FluxDown-Cloud-Extension-0.1.39
-3. 解压后文件夹里面至少能看到这些：
-   - dge-mv3：Chrome/Edge 扩展
-   - chrome-mv3：Chrome 扩展
-   - scripts\run-auto-setup.bat：双击安装批处理
-   - scripts\setup-for-friend.ps1：Powershell 一键安装脚本
-   - README-安装说明.md：本说明文件
+1. 右键点击 ZIP，选择「全部解压缩」。打开解压后的文件夹，确认能看到 `一键安装.cmd`、`一键卸载.cmd`、`extension`、`scripts` 和 `tools`。
+2. 双击 **一键安装.cmd**。脚本会复制扩展、注册下载桥、安装 FFmpeg 并创建桌面快捷方式。它会尝试在没有活跃下载任务时重启 FluxDown。若提示跳过重启，请等下载结束后再从托盘退出并重新打开 FluxDown。
+3. 按提示打开浏览器。若还没有看到扩展，完全退出浏览器，再用桌面上的 `FluxDown Cloud (Edge)` 或 `FluxDown Cloud (Chrome)` 快捷方式启动。
+4. 在 Edge 打开 `edge://extensions/`，在 Chrome 打开 `chrome://extensions/`。确认扩展版本为 **0.1.69**，再点击工具栏的 FluxDown 图标，检查是否显示「已连接」。
 
-> 危险目录提示：不要解压到 C:\Program Files、C:\Windows、C:\ProgramData、C:\Windows\System32。
-> 这些目录容易被安全软件拦截，也可能涉及权限问题。
+## 从旧版更新
 
-## 第二步：双击「一键安装」批处理
+解压新包，再次运行根目录的 `一键安装.cmd`。在扩展管理页点击「重新加载」，刷新已打开的分享页。若版本仍未变化，检查扩展管理页是否存在另一个加载路径的旧副本。
 
-在解压后的文件夹里双击：
+## 用 PikPak 检查连接
 
-`	ext
-scripts\run-auto-setup.bat
-`
+打开一个有权访问的分享页，点击悬浮球查看目录。按住 Shift 从悬浮球拖到目标卡片，确认高亮再松手。遇到同名文件或无法定位的预览图，请进入对应目录勾选文件。网盘要求登录时，请在官网完成登录。需要转存时，确认目标文件后再做选择。
 
-它会自动做三件事：
+扩展显示已提交后，请到 FluxDown 任务列表核对文件名和大小。下载完成后再检查文件能否打开，视频是否保留原有音轨。
 
-1. 启动当前浏览器。
-2. 让浏览器自动加载本扩展。
-3. 读取浏览器里扩展的真实 ID，并把扩展注册到 FluxDown 桌面端。
+## 常见问题
 
-如果机器上浏览器在默认安装位置找不到，批处理会提示你手动指定浏览器路径。
+- **找不到安装入口**　确认下载的是完整安装包，并已全部解压。双击根目录的 `一键安装.cmd`，无须单独运行 `scripts` 下的脚本。
+- **扩展管理页没有扩展**　可启用开发人员模式，选择「加载已解压的扩展」。默认安装路径为 `%LOCALAPPDATA%\FluxDownCloudExtension\extension\edge-mv3` 或 `%LOCALAPPDATA%\FluxDownCloudExtension\extension\chrome-mv3`。如安装脚本显示了其他目录，请以脚本输出为准。
+- **显示未连接**　确认桌面端正在运行且已启用浏览器扩展连接。移动过扩展目录时，重新运行一键安装以更新桥接信息。仍有问题请查看 [连接诊断与安装日志](../README.md#诊断与日志)。
+- **出现新建下载窗口**　按桌面端提示确认任务。提交状态不明确时，先查任务列表，避免重复下载。
 
-### 常见路径
+## 卸载
 
-#### Microsoft Edge
+退出 FluxDown 桌面端，双击解压目录中的 `一键卸载.cmd` 并按提示确认。卸载会清理本扩展的下载桥、快捷方式、FFmpeg 路径和安装文件。若要保留本项目的备份，在解压目录的 PowerShell 中运行 `.\一键卸载.cmd -KeepBackups`。最后在浏览器扩展管理页手动移除扩展。
 
-`	ext
-C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
-C:\Program Files\Microsoft\Edge\Application\msedge.exe
-`
-
-#### Google Chrome
-
-`	ext
-C:\Program Files (x86)\Google\Chrome\Application\chrome.exe
-C:\Program Files\Google\Chrome\Application\chrome.exe
-`
-
-## 第三步：确认浏览器已加载扩展
-
-1. 启动/重启浏览器，地址栏输入：
-
-   - Edge：dge://extensions/
-   - Chrome：chrome://extensions/
-2. 打开 **开发者模式**。
-3. 应该看到本扩展卡片。
-4. 如果标题栏显示 **已连接**，说明注册完成。
-
-> 常见错误：
-> - 网络权限没有开：请给扩展添加 <all_urls> 权限。
-> - 浏览器版本过低：需要较新版本的 Chromium 内核。
-> - 路径里有特殊字符：重命名到简单路径后重试。
-
-## 第四步：启动 FluxDown 并登录
-
-1. 打开 FluxDown 桌面端。
-2. 在浏览器扩展集成中启用扩展。
-3. 在浏览器中登录网盘账号，至少打开一个分享链接页面。
-4. 查看浏览器 FluxDown 图标是否显示 **已连接**。
-
-> 登录状态和 Cookie 保存在浏览器，不由本扩展保存。不要要求朋友把账号密码交给你。
-
-## 第五步：测试网盘链接
-
-在浏览器打开一个网盘分享链接，点悬浮球后应能看到：
-
-1. 普通网页资源：视频、图片、文件。
-2. 网盘分享链接：会提示是否自动转直链。
-3. 拖动刷子到以下位置时应出现下载操作：
-   - 网页视频标签
-   - 图片文件
-   - 文件链接
-   - 网盘分享链接
-   - 带提取码的网盘分享文本
-
-## 第六步：测试你提到的两个文章案例
-
-你提到的资料中有两个候选地址：
-
-1. https://ysyx.oscc.cc/docs/2607/f/2.html#%E7%8E%AF%E5%A2%83%E9%9C%80%E6%B1%82
-2. https://ysyx.oscc.cc/docs/2607/f/2.html#%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85
-
-请从浏览器右上角访问这两个地址，并在扩展面板里找是否能识别出网盘链接。
-
-如果这里两个链接都无法识别，说明我还需要你给出：
-- 真实的网盘分享链接
-- 提取码
-- 浏览器导航到的网盘页面截图
-- 你在面板里看到的实际资源列表
-
-我会逐条整理成：
-- 网盘 URL
-- 提取码
-- 预计测试动作
-- 验收结果
-
-## 故障排查
-
-### 1. 看不到扩展
-
-1. 检查是否打开了 dge://extensions/ 或 chrome://extensions/。
-2. 检查是否启动了开发者模式。
-3. 检查是否加载了对的文件夹：dge-mv3 或 chrome-mv3。
-
-### 2. 标题栏不是「已连接」
-
-1. 重启浏览器。
-2. 重启 FluxDown 桌面端。
-3. 使用桌面端的浏览器扩展集成功能重新启用。
-4. 如果还不行，重新运行 scripts\run-auto-setup.bat。
-
-### 3. 下载任务被弹出「新建下载」确认
-
-这是正常现象。
-
-- 浏览器拦截到了下载，但 FluxDown 桌面端需要你确认。
-- 打开 FluxDown 任务栏弹出的 **新建下载** 窗口点确认。
-- 如不想每次都弹窗，可进入 FluxDown 设置中开启 **静默下载**。
-
-### 4. 网盘链接为空、提取码无法识别
-
-1. 确认网页处于登录状态。
-2. 确认网页包含可识别的分享链接。
-3. 确认链接里明确带有文件/目录 URL。
-4. 如果网盘侧有「转直链/下载助手」按钮，可先用网页按钮手动生成直链，然后再拖到刷子上。
-
-### 5. 拖动刷子不响应
-
-1. 把鼠标先移到浏览器窗口内侧，让刷子悬浮球显示。
-2. 确认当前页面有可识别资源。
-3. 对网盘网页，刷子通常要先在页面内移动一段距离。
-
-### 6. 网盘限速、失败、登录后仍不正常
-
-可能原因：
-
-1. 网盘限速。
-2. 网盘登录态失效。
-3. 网盘侧防盗链或下载接口被限流。
-4. 浏览器插件拦截过于严格。
-
-## 升级和重装
-
-1. 打开扩展管理页。
-2. 点击扩展卡片上的 **重新加载**。
-3. 打开文件夹 dge-mv3 或 chrome-mv3，替换所有文件后再次点击 **重新加载**。
-
-## 技术细节
-
-本安装包内嵌代码主要分为：
-
-- 浏览器扩展：dge-mv3 / chrome-mv3
-- 安装脚本：scripts 目录
-- 说明文件：README-安装说明.md
-
-扩展会读取系统代理和 FluxDown 可用通道，并把下载请求交给 FluxDown 运行。
-
-> 截图/学习资料里的实际链接：
-> 1. https://ysyx.oscc.cc/docs/2607/f/2.html#%E7%8E%AF%E5%A2%83%E9%9C%80%E6%B1%82
-> 2. https://ysyx.oscc.cc/docs/2607/f/2.html#%E4%B8%8B%E8%BD%BD%E5%AE%89%E8%A3%85
-
-## 许可
-
-本扩展基于 FluxDown 官方扩展与 LinkSwift 构建，均为 AGPL-3.0 第三方组件，
-整体按 AGPL-3.0 发布。详见 LICENSE 与 THIRD_PARTY_NOTICES.md。
+[返回项目首页](../README.md) · [项目状态](../STATUS.md) · [许可与第三方组件](../THIRD_PARTY_NOTICES.md)

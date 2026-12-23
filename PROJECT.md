@@ -1,5 +1,13 @@
 # FluxDown 云盘下载拦截扩展
 
+[下载安装](README.md#安装与更新) · [最新发布](https://github.com/Jun081010/flux-cloud-extend/releases/latest) · [验证记录](STATUS.md)
+
+## 发布与版本标识
+
+当前发布标题为 **v0.1.69 · PikPak 下载增强版**。安装包版本以 `app/package.json` 和两套构建产物的 `manifest.json` 为准。已有发布页沿用标签 `v0.1.51`，GitHub 自动生成的源码压缩包对应标签所在的提交。
+
+小版本更新时，在现有发布页追加 ZIP 和同名的 `.zip.sha256` 文件，保留历史附件和说明。同步更新发布标题、README 下载入口、安装指南和 STATUS 记录，并链接到实际构建提交。核对公开下载文件、GitHub 附件摘要、CI 和 CodeQL 后记录结果。大版本再创建新发布页。
+
 ## 目标
 
 在 FluxDown 官方浏览器扩展基础上，增加网盘页面直链解析与「推送至 FluxDown」能力：
@@ -17,7 +25,7 @@
 - 不修改 `<FluxDown 安装目录>` 内的可执行文件。
 - 不读取、追加或修改官方 `com.fluxdown.nmh` 清单与官方两个 HKCU 键（那是桌面端官方主机名，本项目不再使用）；本项目注册独立主机名 `com.fluxdown.cloud.nmh`。
 - 不改 FluxDown 的 Rust/Native Messaging 协议。
-- 不绕过网盘会员、限速或鉴权；只使用 LinkSwift 已实现的公开 API 获取链接。
+- 网盘请求通过 LinkSwift 或项目内对应的网盘适配器发起，遵守会员、限速和鉴权要求。
 - 不把 Cookie、令牌写入日志、URL、遥测或可导出的调试信息。
 - 不保存网盘账号、密码或 Cookie 副本；登录状态由浏览器自身持久化。
 - 所有新增或修改文件必须位于本仓库根目录内。
@@ -39,6 +47,7 @@
 
 ## 支持页面
 
+- PikPak 分享页 `mypikpak.com/s/…`、`mypikpak.net/s/…`
 - `pan.baidu.com`, `yun.baidu.com`
 - `www.aliyundrive.com`, `www.alipan.com`
 - `yun.139.com`, `caiyun.139.com`
@@ -50,6 +59,10 @@
 - `*.123pan.com`, `*.123pan.cn`, `*.123684.com`, `*.123865.com`, `*.123952.com`, `*.123912.com`
 
 ## 扩展内部契约
+
+### PikPak 分享页
+
+面板通过 `pikpakPage` 读取目录，拖拽通过只读的 `pikpakSnapshot` 核对文件 ID、父目录、名称及封面标识。匹配不唯一时让用户在面板中选择。下载服务先尝试匿名原件，受限时使用网页已有登录状态，确需转存时按用户授权处理。完整性探测与下载结果分开验收。
 
 ### 注入
 

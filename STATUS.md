@@ -9,7 +9,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | 已将 `573a981`（0.1.69）推送到 `main`。在 [v0.1.51 Release](https://github.com/Jun081010/flux-cloud-extend/releases/tag/v0.1.51) 追加安装包与校验文件，保留原有 30 个附件及历史说明。 |
+| 发布版本 | 已将 `573a981`（0.1.69）推送到 `main`。[v0.1.69 · PikPak 下载增强版](https://github.com/Jun081010/flux-cloud-extend/releases/latest) 沿用标签 `v0.1.51`。当前共 32 个附件，包含本版 [安装包](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.69.zip) 和 [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.69.zip.sha256)。 |
 | 分享包 SHA256 | `FluxDown-Cloud-Extension-0.1.69.zip` · `f9266ba302d3c75eb33b04eaf2787313dae9565ee5d47763640ff8854bfc9778` |
 | 扩展版本 | 0.1.69，包版本、LinkSwift 构建标识、Edge 与 Chrome 两份 manifest 一致。 |
 | 自动验证 | `573a981` 的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51323730420) 与 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51323730471) 均通过。GitHub 回读的 ZIP（62,789,805 字节）与校验文件（103 字节）的大小、SHA256 均与本地一致。 |
@@ -139,7 +139,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 | 8 | 不打开视频 / 文件时嗅探不到、X 时间线资源不全、嗅探报 `attachShadow` 错误 | 0.1.62 取消大 JSON 的 8 MB `Content-Length` 整段跳过（有界读 16 MB）；长 JSON / 内联状态改为重叠分窗扫描；内联脚本单轮上报上限随 `sniffMaxResources` 放宽且超限不提前标记已扫；删除 MAIN world 的 `attachShadow` 改写，改由内容脚本递归补扫 Shadow DOM 中的视频、图片和文件链接并低频轮询。0.1.64 把 X 结构化遍历预算提到深度 24 / 25 万节点 / 2000 结果，补抓链接卡片与 `unified_card` 的原图 / 视频，高价值 API 资源（视频、清单、文档、压缩包、原图）走独立配额并在单次扫描里优先于头像 / 缩略图等低价值资源上报 | 需在 `edge://extensions/` 重载 0.1.64 并刷新 X 页面；先看资源面板是否出现未打开帖子的图片 / 视频 / 文件，再看诊断页是否还有 `attachShadow` 错误记录 |
 | 9 | X 首页报 `port disconnected`、时间线里未打开帖子的视频 / 高清图片 / 文件发现不到、嗅探到一定数量后不再更新 | 0.1.63 把 X 专用时间线 / 内联 JSON 提取接入 fetch/XHR 嗅探与页面脚本扫描；X 图片统一升级到 `name=orig`；跳过 `.m4s` 与 X 初始化段；DOM 与 API / 内联 / Performance 使用独立配额，触顶不再断开 MutationObserver；`ping` 断连后换新连接重试一次 | 需重载扩展并刷新 X 页面后复测；若仍报错，先看诊断页的连接事件与扩展错误日志 |
 | 10 | 下载请求可能已送达 FluxDown 但未收到确认时，自动回退导致重复下载；界面直接显示 `port disconnected` 等底层英文错误 | 0.1.63 将 `port disconnected` / `timeout` / `app_not_running` 归类为「送达不确定」，只通知用户，不自动重发、不改投远程、不回退浏览器；0.1.64 在面板 `normalizeUserFacingError` 与全局 `showToast` 两层把这类底层错误统一翻成可操作中文 | 看到该提示时先到 FluxDown 任务列表确认是否已有任务，再决定是否手动重试 |
-| 11 | 小球拖到 X 视频缩略图 / 预览图 / 多视频卡片时，无法直接下载或嗅探（只能下载静帧或提示无效落点） | 0.1.66：`<button>` 点击层不再屏蔽缩略图命中；支持 `<img>`、CSS `background-image`、`video[poster]` 与卡片内唯一 `<video>`；卡片内文件直链优先；图片落点先按 `mediaId`/URL 匹配视频候选并走 `downloadCandidate` 保留音频轨；`allowFallback=false` 且 X 封面 mediaId 不匹配时不误下其它视频 | 重载 0.1.68 并刷新 X 页面后，用 `Shift + 拖动` 拉内核小球拖到视频封面：应发送完整视频（含音频）而非静帧；多视频网格拖 A 卡片只能下 A |
+| 11 | 小球拖到 X 视频缩略图 / 预览图 / 多视频卡片时，无法直接下载或嗅探（只能下载静帧或提示无效落点） | 0.1.66：`<button>` 点击层不再屏蔽缩略图命中；支持 `<img>`、CSS `background-image`、`video[poster]` 与卡片内唯一 `<video>`；卡片内文件直链优先；图片落点先按 `mediaId`/URL 匹配视频候选并走 `downloadCandidate` 保留音频轨；`allowFallback=false` 且 X 封面 mediaId 不匹配时不误下其它视频 | 重载当前扩展并刷新 X 页面后，用 `Shift + 拖动` 拉内核小球拖到视频封面：应发送完整视频（含音频）而非静帧；多视频网格拖 A 卡片只能下 A |
 | 12 | PikPak 未播放时选择原件 | 0.1.69 已验证真实单文件分享页的列表、拖拽与原件范围探测。多文件夹和预览弹窗使用模拟接口验证。 | 仍需授权样本验证真实多文件目录、转存、桌面端接收、下载完成后的字节数和音轨。 |
 
 ### 6.2 设计边界（不计划绕过）

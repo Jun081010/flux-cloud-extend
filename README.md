@@ -1,24 +1,40 @@
-# FluxDown 云盘下载拦截扩展
+# FluxDown Cloud Extension
+
+将 Edge 或 Chrome 的下载任务交给 FluxDown 桌面端。你可以点击网页上的悬浮球查看资源，也可以按住 Shift 拖到指定文件，直接发起下载。
+
+## v0.1.69 · PikPak 下载增强版
+
+**[下载 Windows 安装包 · 0.1.69 · 59.9 MiB](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.69.zip)**  ·  [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.69.zip.sha256)  ·  [发布说明](https://github.com/Jun081010/flux-cloud-extend/releases/latest)
+
+适用于 Windows 10 / 11，支持 Edge 和 Chrome。请先安装并启动 [FluxDown 桌面端](https://github.com/zerx-lab/FluxDown)。扩展安装包包含下载桥和 FFmpeg，桌面端需单独安装。
+
+> **看到 `v0.1.51` 是正常的。** 发布页沿用这个标签，当前安装包是 `FluxDown-Cloud-Extension-0.1.69.zip`。页面底部的 `Source code` 对应旧标签。开发者可查看 [0.1.69 对应源码](https://github.com/Jun081010/flux-cloud-extend/tree/573a98117e95742cc794836b2fc086556cfda700)。
+
+## 安装与更新
+
+1. 下载上方 ZIP，全部解压，双击根目录的 **`一键安装.cmd`**。更新已有安装也用这一步。
+2. 首次安装后若看不到扩展，完全退出浏览器，再用桌面上的 `FluxDown Cloud (Edge)` 或 `FluxDown Cloud (Chrome)` 快捷方式启动。更新时，在 `edge://extensions/` 或 `chrome://extensions/` 中重新加载扩展，然后刷新已打开的分享页。
+3. 确认扩展管理页显示 **0.1.69**，再点击工具栏中的 FluxDown 图标，检查是否显示「已连接」。
+
+[安装、校验与卸载](scripts/setup_for_friend.md) · [连接诊断](#诊断与日志) · [兼容网盘](#兼容网盘) · [项目进度与已知限制](STATUS.md)
+
+## PikPak 分享页
+
+在 `mypikpak.com/s/…` 或 `mypikpak.net/s/…` 打开分享后，点击悬浮球即可查看网盘目录，无须先播放视频。这里的浮动面板只显示分享条目，封面和网页静态资源不会混入列表。进入子目录后可勾选文件和文件夹，再选择是否递归下载。
+
+按住 Shift 从悬浮球拖到目标卡片或预览区域，确认高亮位置后松手。扩展会核对页面能提供的文件 ID、父目录、文件名和封面标识。若无法唯一定位，请在面板中进入对应目录后再勾选。空白处松手或取消拖拽不会沿用上一张卡片。
+
+扩展先尝试原文件直链并核对大小及首、中、尾字节。匿名访问受限时按页面提示登录，确需转存时再按提示决定是否允许。提交成功只表示任务已交给下载器，最终大小及音轨请以下载完成的文件为准。
+
+**验证进度**　已在真实 Edge 单视频分享页验证目录、拖拽和原件范围探测，提交使用测试接收端。多文件夹、预览弹窗和批量选择使用模拟页面与接口验证。实际整文件下载、音轨及登录转存仍待实测。
+
+## 开发与分发
 
 在 FluxDown 官方 MV3 扩展副本上增加网盘页面直链解析与「推送至 FluxDown」能力。普通浏览器下载仍由 FluxDown 官方拦截链路接管；受支持网盘页面注入最小补丁版 LinkSwift，把解析出的直链、文件名、大小、Referer、请求头与 Cookie 信息交给扩展后台，再经本项目专属主机名 `com.fluxdown.cloud.nmh` 的 Native Messaging 链路发给本机 FluxDown 桌面客户端。
 
 本项目只提供扩展侧桥接与 Windows Native Messaging 安装脚本，不修改 FluxDown 安装目录、官方 NMH 清单（`com.fluxdown.nmh` 是桌面端官方主机名，本项目不再使用）、FluxDown 可执行文件，也不改 Rust/Native Messaging 协议。
 
-## 分享包（给朋友）
-
-`scripts/package-release.ps1` 会在桌面生成 `FluxDown-Cloud-Extension-<版本>.zip`（并附带同名的 `.zip.sha256` 校验文件），里面包含 Edge / Chrome 两套扩展、内置 FFmpeg、桥注册脚本，以及根目录的 `一键安装.cmd` 与 `一键卸载.cmd`。朋友解压后只需双击 `一键安装.cmd`：
-
-1. 自动识别浏览器并复制扩展到 `%LOCALAPPDATA%\FluxDownCloudExtension\extension\<浏览器>-mv3`（已有安装则原地更新，扩展 ID 不变）。
-2. 计算扩展 ID 并注册 `com.fluxdown.cloud.nmh` 桥（HKCU，自动备份）。
-3. 安装内置 FFmpeg 到 `%LOCALAPPDATA%\FluxDownCloudExtension\ffmpeg\bin` 并写入用户 PATH。
-4. 确认没有活跃下载任务后重启 FluxDown 桌面端，让新 PATH 立即生效；有任务时跳过并提示。
-5. 创建桌面快捷方式，之后自动加载扩展。
-
-`0.1.42` 及更早的分享包没有打包 FFmpeg，B 站 / X 等分离音轨的视频会静默变成无声视频；`0.1.45` 起随包内置并在安装后自动重启桌面端。
-
-更新同样只需解压覆盖后再次双击；最后在扩展页点一次「重新加载」或重启浏览器。完整说明见 `scripts/release-readme-template.md`。
-
-卸载时先退出 FluxDown 桌面端，再双击 `一键卸载.cmd`：它会注销 `com.fluxdown.cloud.nmh`、删除桌面快捷方式、从用户 PATH 移除本项目追加的 `...\ffmpeg\bin`，并清掉 `%LOCALAPPDATA%\FluxDownCloudExtension`（可用 `-KeepBackups` 保留备份）。官方 `com.fluxdown.nmh` 与 FluxDown 安装目录不受影响；浏览器里的扩展仍需在扩展页手动「移除」。
+构建 Edge 和 Chrome 两套扩展后，在仓库根目录运行 `scripts\package-release.ps1`。脚本会校验内置 FFmpeg，在桌面生成安装包和同名的 `.zip.sha256` 文件。打包前请核对 [安装说明模板](scripts/release-readme-template.md) 和 [发布约定](PROJECT.md#发布与版本标识)。
 
 ## 目录
 
@@ -125,14 +141,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-native-hos
 
 ## 使用
 
-1. 启动 FluxDown 桌面客户端，并启用浏览器扩展连接。
-2. 用上述方式加载构建后的扩展，并用实际扩展 ID 运行安装脚本。
-3. 登录受支持网盘；把悬浮球拖到网盘分享链接（含提取码）上松手。
-4. 打开 123 云盘分享页后，点击悬浮球即可在面板里直接浏览目录：文件夹可逐级进入 / 返回上级，文件右侧「下载」会把官方接口返回的直链发送给 FluxDown。
-5. 其他网盘的分享页仍可使用「解析直链 / 下载助手 → FluxDown 下载」；扩展后台校验来源页面与顶层帧后，经 Native Messaging 发给本机 FluxDown。
-6. 首次使用请在浏览器里完成一次网盘登录，并勾选「记住登录 / 保持登录」。扩展不保存账号密码，只复用浏览器自身的登录 Cookie。网盘提示流量不足或要求会员时，这是网盘侧限制，扩展不会绕过。
+启动 FluxDown 桌面端并启用浏览器扩展连接。使用上方安装包的用户可直接打开网页，无须重复执行手动注册步骤。
 
-更新扩展后必须在浏览器扩展管理页点一次「重新加载」，否则 Service Worker 可能继续运行旧脚本。
+- **PikPak** 支持在分享页浏览目录和勾选下载，详见 [PikPak 分享页](#pikpak-分享页)。
+- **123 云盘** 打开分享页后点击悬浮球，进入目录，再点击文件右侧的「下载」。
+- **其他网盘** 可使用页面提供的「解析直链」或「下载助手」，选择「FluxDown 下载」。需要登录时，在网盘官网完成登录。网盘的访问权限、流量和会员限制仍然适用。
 
 ## 诊断与日志
 
@@ -154,14 +167,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-native-hos
 - 悬浮球是「球中球」：外层球 36px，内部常驻 14px 内核。悬浮球在所有网站显示（可见性由 `pageDot` 全局 / 站点配置控制，与嗅探开关解耦）：普通点击打开资源面板，拖动外层球移动位置。
 - `Shift + 按住外层球拖动`超过阈值后拖出独立内核球；内核球可单独拖动，落到视频 / 图片 / 文件链接上松手即可直接发起下载；成功或拖回外层球收回，失败（含 DRM、仅限网页内、发送失败）保留内核球并弹 toast 提示。
 - 内核球落点识别顺序为媒体元素 → 图片 → 文件链接 → 当前文件页；只接受 `http(s)`，拒绝 `javascript:` / `mailto:` / `data:` / 纯锚点，并递归穿透开放 Shadow DOM。
-
-### PikPak 分享页
-
-在 `mypikpak.com/s/…` 或 `mypikpak.net/s/…` 打开分享后，点击悬浮球即可查看网盘目录，无须先播放视频。这里的浮动面板只显示分享条目，封面和网页静态资源不会混入列表。进入子目录后可勾选文件和文件夹，再选择是否递归下载。
-
-按住 Shift 从悬浮球拖到目标卡片或预览区域，确认高亮位置后松手。扩展会核对页面能提供的文件 ID、父目录、文件名和封面标识。若无法唯一定位，请在面板中进入对应目录后再勾选。空白处松手或取消拖拽不会沿用上一张卡片。
-
-扩展先尝试原文件直链并核对大小及首、中、尾字节。匿名访问受限时按页面提示登录，确需转存时再按提示决定是否允许。提交成功只表示任务已交给下载器，最终大小及音轨请以下载完成的文件为准。
 
 ## 兼容网盘
 
@@ -199,7 +204,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-native-hos
 - 网盘接口与页面结构易变，LinkSwift 补丁可能需要随上游更新。
 - 受支持网盘页面必须使用 HTTPS；HTTP 页面不会注入，也不会被接受为 sender。
 - 分离音轨的合并由桌面端完成：需要 FluxDown 能找到 FFmpeg（PATH 或「设置 → 组件」手动路径）。分享包从 `0.1.44` 起内置 FFmpeg，`0.1.45` 起安装脚本会在无活跃任务时自动重启桌面端使其生效。
-- 已通过补丁测试、`bun run test:all`（68 个 bun 测试文件 836 通过 / 1 跳过，3 个 `node:test` 文件 37 通过）、类型检查、Edge/Chrome 构建；内核小球在隔离 Edge（CDP 9223）+ 本地测试页冒烟验证：悬浮球显示、Shift 拖出内核、失败停留并提示、轻点收回、拖放发起下载（NMH 未连时保留内核）。
+- 自动化测试与真实网站验证的范围见 [项目状态](STATUS.md)。
 - 百度网盘分享页已用真实链接验证：自动模式会触发、初始化状态不再挡住「下载助手」、未登录时会提示并持续等待，60 秒内不会提前判失败。登录后的自动续跑与最终 FluxDown 任务仍需在已登录账号中复核。
 - 扩展无法读取浏览器密码管理器中的账号密码，因此不做自动填写或自动登录；请使用浏览器「记住登录」保持网盘会话。
 - 当前厂商映射依据 LinkSwift 1.1.4 的 `@connect` 列表与源码 API 常量；登录状态下各网盘实际返回的直链 CDN 是否完全命中映射，仍需端到端页面验证。若出现新 CDN，需要按厂商补充后缀，不能放宽成全局白名单。
@@ -232,12 +237,15 @@ bun run build:edge
 bun run build
 ```
 
-实际结果：补丁测试通过（审计副本 `linkswift.user.js` 840263 bytes、sha256=`86d61a4692e975097e17b8cb9911faeb635940506ffa453dd6dec484b304caab`；注入产物 `linkswift.bundle.js` 984404 bytes、sha256=`c9b20466486d3e232a30222b4940ece6c1f8d9853923d52edebb3fff20bb3fe1`）；`typecheck` 通过；Edge 与 Chrome MV3 构建成功。
+0.1.69 发布提交的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51323730420) 和 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51323730471) 均已通过。
 
-测试分成两批，`bun run test:all` 会依次跑完：
+`bun run test:all` 依次运行下面两批测试。
 
-- `bun run test`：`bun:test` 用例，开机即用 `--isolate` 隔离每个文件的全局对象。`cloud-bridge` / `cloud-downloads` / `download-urls-audio` 三个文件用 `node:test` + `node:module` 的 `registerHooks`，Bun 未实现该 API，因此从这批里排除。
-- `bun run test:node`：运行上述三个文件。
+- `bun run test` 使用 Bun 的 `--isolate` 隔离测试文件。
+- `bun run test:node` 使用 Node.js 运行 `cloud-bridge`、`cloud-downloads`、`download-urls-audio` 和 `pikpak-service` 四组测试。
+
+其他专项检查如下。
+
 - `bun run test:baidu`：用本地夹具验证百度页面消息桥，包括列目录、下载错误提示和无效请求。
 - `powershell -NoProfile -File .\scripts\test-package-release.ps1`（仓库根目录）：用临时夹具验证版本拒绝、压缩包校验和成品替换。
 - `app/utils/filename.test.ts` 里与 FluxDown 引擎共享的用例表位于 `native/engine/src/naming/fixtures/content_disposition.json`，该文件不随本仓库分发；缺失时这组用例标记为 `skip`，其余文件名用例照常执行。
