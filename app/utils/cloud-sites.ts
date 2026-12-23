@@ -335,10 +335,25 @@ export function isAllowedFetchUrlForPage(pageUrl: string, targetUrl: string): bo
   return vendor !== undefined && target !== null && hostMatches(target.hostname, vendor.fetchSuffixes);
 }
 
+const pikPakHosts = CLOUD_VENDORS.find(vendor => vendor.id === "pikpak")!.downloadSuffixes;
+
+/** PikPak 截图只用于定位原文件，不能进入普通图片下载或嗅探列表。 */
+export function isPikPakThumbnailUrl(value: string | undefined): boolean {
+  if (!value || !/thumbnail|%/i.test(value)) return false;
+  try {
+    const url = new URL(value);
+    if (!hostMatches(url.hostname, pikPakHosts)) return false;
+    return /thumbnail/i.test(url.hostname) || /\/(?:screenshot-)?thumbnails?(?:\/|$)/i.test(decodeURIComponent(url.pathname));
+  } catch {
+    return false;
+  }
+}
+
 export function isAllowedDownloadUrlForPage(pageUrl: string, targetUrl: string): boolean {
   const vendor = cloudVendorForPage(pageUrl);
   const target = parsePublicTarget(targetUrl);
-  return vendor !== undefined && target !== null && hostMatches(target.hostname, vendor.downloadSuffixes);
+  return vendor !== undefined && target !== null && hostMatches(target.hostname, vendor.downloadSuffixes)
+    && !isPikPakThumbnailUrl(targetUrl);
 }
 
 export function isAllowedOpenTabUrlForPage(pageUrl: string, targetUrl: string): boolean {

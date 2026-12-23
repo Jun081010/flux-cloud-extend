@@ -681,6 +681,41 @@ describe("PikPak 分享页落点", () => {
     expect(target.element).toBe(wrap);
   });
 
+  test("网格和列表读取外层 li 的文件 ID，同名同封面也只命中指向的那一行", () => {
+    for (const layout of ["grid", "list"]) {
+      const row = node("li", { class: layout + " row", id: "b", "data-encoded-id": "b",
+        "data-file-event": "", "aria-label": "01.mp4" });
+      const title = node("a", { class: "name" }, { text: "01.mp4" });
+      const card = node("div", { class: layout + " file-item" }, { parent: row, children: [title] });
+      const wrap = node("div", { class: "thumbnail-wrap", "data-file-event": "" }, { parent: card });
+      const overlay = node("div", { class: "disable-drag" }, { parent: wrap });
+      const target = resolveDropTargetAt(10, 20, pikPakDoc(overlay));
+      if (target.kind !== "pikpak") throw Error("没有识别网格卡片");
+      expect(target.fileId).toBe("b");
+      const items = ["a", "b"].map(id => ({ id, name: "01.mp4" }));
+      expect(matchPikPakItem(target.nameHint, items, target)?.id).toBe("b");
+      expect(matchPikPakItem(target.nameHint, items.slice(0, 1), target)).toBeNull();
+    }
+  });
+
+  test("瀑布流使用标题和视频封面，跳过前面的文件类型图标", () => {
+    const row = node("li", { class: "flow row", id: "b", "data-file-event": "", "aria-label": "片段.mp4" });
+    const icon = node("img", { alt: "icon.png" });
+    const title = node("div", { class: "header-info-box__name" }, { text: "片段.mp4" });
+    const pic = node("img", { src: "https://sg-thumbnail-drive.mypikpak.com/v0/screenshot-thumbnails/b/720" });
+    const cover = node("div", { class: "file-cover" }, { children: [pic] });
+    const card = node("div", { class: "file-item-flow" }, { parent: row, children: [icon, title, cover] });
+    const overlay = node("div", { class: "disable-drag" }, { parent: card });
+    const target = resolveDropTargetAt(15, 45, pikPakDoc(overlay));
+    expect(target).toMatchObject({ kind: "pikpak", fileId: "b", nameHint: "片段.mp4", thumbnailKey: "b" });
+  });
+
+  test("虚拟列表复用中的旧 ID 与新 ID 冲突，禁止按名称改选", () => {
+    const row = node("li", { class: "row", id: "old", "data-encoded-id": "new", "data-file-event": "" });
+    const card = node("div", { class: "file-item" }, { parent: row, text: "01.mp4" });
+    expect(resolveDropTargetAt(20, 30, pikPakDoc(card)).kind).toBe("none");
+  });
+
   test("PikPak 页面空白处不返回 pikpak 落点", () => {
     const blank = node("div", { class: "page-background" }, { rect: { left: 0, top: 0, width: 1200, height: 800 } });
     const target = resolveDropTargetAt(600, 400, pikPakDoc(blank, []));

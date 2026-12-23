@@ -7,6 +7,7 @@
  */
 import { browser } from "wxt/browser";
 import { hostOf } from "@/rules/url";
+import { isPikPakThumbnailUrl } from "@/utils/cloud-sites";
 import { normalizeDashManifest } from "@/utils/dash-manifest";
 import { isPageChange, pageUrlKey, type PageUrlChangeKind } from "@/utils/page-nav";
 import type { DashManifest } from "@/utils/dash-manifest";
@@ -557,6 +558,7 @@ export function ingestResources(
         : { ...originalPayload, url: normalizedUrl };
     const url = payload.url;
     if (!url || url.startsWith("blob:") || url.startsWith("data:")) continue;
+    if (isPikPakThumbnailUrl(url)) continue;
     const effectivePageUrl = payload.pageUrl || pageUrl || state.pageUrl;
     if (engine.isIgnored(url, effectivePageUrl, payload.isAttachment === true, payload.mimeType)) continue;
 

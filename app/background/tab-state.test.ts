@@ -13,6 +13,17 @@ const { getElements, getResources, getRetiredElements, ingestResources, register
 
 let nextTab = 1;
 
+test("PikPak 网格截图不入库，同域的原图仍可嗅探", () => {
+  const tab = nextTab++;
+  const original = "https://cdn.mypikpak.com/files/photo.jpg";
+  const urls = [original, "https://sg-thumbnail-drive.mypikpak.com/v0/screenshot-thumbnails/a/720",
+    "https://cdn.mypikpak.com/v0/thumbnails/b/720.jpg"];
+  ingestResources(tab, "https://mypikpak.com/s/share", urls.map(url => ({
+    url, type: "image", size: 120_000, detectedBy: "webRequest",
+  })));
+  expect(getResources(tab).map(r => r.url)).toEqual([original]);
+});
+
 function el(key: string, overrides: Partial<ElementState> = {}): Omit<ElementState, "frameId"> {
   return {
     key,

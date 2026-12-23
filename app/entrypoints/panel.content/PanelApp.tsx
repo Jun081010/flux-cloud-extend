@@ -731,7 +731,9 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       }
       const startUrl = location.href;
       pikpakBusy.current = true;
-      const snapshot = await sendAction<"pikpakSnapshot">({ action: "pikpakSnapshot" })
+      const snapshot = await (target.fileId
+        ? pikpakPageRequest({ op: "snapshot", ids: [target.fileId] })
+        : sendAction<"pikpakSnapshot">({ action: "pikpakSnapshot" }))
         .catch((error) => ({ ok: false, error: normalizeCloudError(error) } as PikPakPageResult));
       pikpakBusy.current = false;
       if (location.href !== startUrl) return false;
@@ -1065,7 +1067,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       <div ref={panelRef} class={`fluxdown-panel ${side}${open ? " visible" : ""}`} style={panelStyle} aria-hidden={!open}>
         <div class="panel-header">
           <Icon name="logo" size={16} class="logo" />
-          <span class="title">FluxDown</span>
+          <span class="title">FluxDown{pikpakShare ? " " + browser.runtime.getManifest().version : ""}</span>
           <span class="resource-count">{count > 0 ? `${count} ${t("panel.resources")}` : ""}</span>
           {!pikpakShare && <IconButton
             icon="trash"

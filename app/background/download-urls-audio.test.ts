@@ -50,14 +50,13 @@ const stubExports = [
   "export const upgradeXImageUrl = (u) => u;",
   "export const getSystemProxy = async () => ({ enabled: false, url: '' });",
   "export const parseP2PName = () => undefined;",
-  "export const isAllowedDownloadUrlForPage = () => true;",
-  "export const isPrivateHostname = () => false;",
 ].join("\n");
 
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "wxt/browser") return { url: "mock:wxt-browser", shortCircuit: true };
     if (specifier === "@/utils/audio-pairing") return { url: pairingUrl, shortCircuit: true };
+    if (specifier === "@/utils/cloud-sites") return { url: new URL("../utils/cloud-sites.ts", import.meta.url).href, shortCircuit: true };
     if (specifier === "./sender") return { url: "mock:sender", shortCircuit: true };
     if (/^(?:\.\/|@\/)/.test(specifier)) return { url: "mock:stub", shortCircuit: true };
     return next(specifier, context);
@@ -85,7 +84,7 @@ globals.__pairTestPageUrl = "https://www.bilibili.com/video/BV1test";
 globals.__pairTestView = undefined;
 globals.__pairTestResources = [];
 
-const { downloadUrls, downloadCandidate } = await import(downloadsUrl);
+const { downloadUrls, downloadCandidate, downloadResources } = await import(downloadsUrl);
 
 const VIDEO = "https://cdn.example.com/video-1080.m4s";
 const AUDIO = "https://cdn.example.com/audio-30280.m4s";
@@ -115,6 +114,26 @@ beforeEach(() => {
     { id: "r1", url: VIDEO, type: "video", size: 20 * 1024 * 1024 },
     { id: "r2", url: AUDIO, type: "audio", size: 4 * 1024 * 1024 },
   ];
+});
+
+test("旧嗅探记录及媒体候选不能把 PikPak 封面提交给下载器", async () => {
+  const cover = "https://sg-thumbnail-drive.mypikpak.com/v0/screenshot-thumbnails/one/720";
+  globals.__pairTestResources = [{ id: "stale", url: cover, type: "image", size: 100_000 }];
+  assert.equal((await downloadResources(7, ["stale"], undefined)).success, false);
+  globals.__pairTestView = makeView(cover);
+  assert.equal((await downloadCandidate(7, "cand-1", "v1080", undefined)).success, false);
+  assert.equal(sends.length, 0);
+});
+
+test("通用拖拽入口拒绝 PikPak 封面，包括混合批量和带签名的截图", async () => {
+  globals.__pairTestView = makeView(AUDIO);
+  for (const url of ["https://sg-thumbnail-drive.mypikpak.com/v0/abc",
+    "https://cdn.mypikpak.net/v0/screenshot-thumbnails/a/720?x=test"]) {
+    const result = await downloadUrls([url], "https://mypikpak.com/s/fixture", 7, undefined);
+    assert.equal(result.success, false);
+    assert.equal((await downloadUrls([VIDEO, url], undefined, 7, undefined)).success, false);
+    assert.equal(sends.length, 0);
+  }
 });
 
 describe("downloadUrls 音视频配对", () => {

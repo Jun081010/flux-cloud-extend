@@ -251,7 +251,7 @@ export class PikPakDownloadService {
         case "list":
           return await this.list(parsed, request.folderId, context);
         case "snapshot":
-          return await this.snapshot(parsed, context);
+          return await this.snapshot(parsed, context, request.ids);
         case "download":
           return await this.download(parsed, request, context, false);
         case "auto":
@@ -303,7 +303,7 @@ export class PikPakDownloadService {
     const share = await this.withShareContext(parsed, context, async (shareContext) => {
       // 根目录首屏只读取本层的全部分页；快照、子目录和递归提交仍使用完整树。
       const rootOnly = requestedFolderId === "" || (requestedFolderId === undefined && !parsed.fileId);
-      const tree = await this.getTree(shareContext, rootOnly);
+      const tree = await this.getTree(shareContext, { rootOnly });
       const initialFile = requestedFolderId === undefined && parsed.fileId
         ? tree.files.find((entry) => entry.id === parsed.fileId)
         : undefined;
@@ -346,15 +346,18 @@ export class PikPakDownloadService {
   }
 
   /**
-   * 只读快照：返回整个分享树里的全部文件与文件夹（含嵌套目录），供拖拽按名称匹配。
+   * 有明确行 ID 时优先核对当前目录，否则读取完整树以排除同名项。
    * 不读取凭证以外的数据、不转存、不下载。
    */
   async snapshot(
     parsed: NonNullable<ReturnType<typeof parsePikPakShareUrl>>,
     context: PikPakRequestContext,
+    requestedIds?: string[],
   ): Promise<PikPakPageResult> {
+    const ids = this.normalizeIds(requestedIds);
+    if (!ids || ids.length > 1) return { ok: false, error: "PikPak 文件选择无效。" };
     const entries = await this.withShareContext(parsed, context, async (shareContext) => {
-      const tree = await this.getTree(shareContext);
+      const tree = await this.getTree(shareContext, { fileId: ids[0], scopeId: parsed.fileId });
       const items: CloudPageFile[] = [
         ...tree.folders.map((entry) => ({
           id: entry.id,
@@ -390,12 +393,13 @@ export class PikPakDownloadService {
     const ids = this.normalizeIds(request.ids);
     if (ids === null) return { ok: false, error: "PikPak 文件选择无效或数量过多。" };
     const recursive = request.recursive !== false;
+    const scope = !recursive && ids.length === 1 ? { fileId: ids[0], scopeId: request.folderId } : {};
 
     let anonymousError: unknown;
     let incompletePreview = false;
     try {
       const anonymous = await this.getShareContext(parsed, undefined, context);
-      const anonymousTree = await this.getTree(anonymous);
+      const anonymousTree = await this.getTree(anonymous, scope);
       const targets = this.resolveTargets(parsed, anonymousTree, ids, request.folderId, recursive);
       const direct = await this.tryDirect(anonymous, targets, context.pageUrl);
       if (direct) return this.send(direct, context);
@@ -435,7 +439,7 @@ export class PikPakDownloadService {
       throw error;
     }
 
-    const tree = await this.getTree(authenticated);
+    const tree = await this.getTree(authenticated, scope);
     const targets = this.resolveTargets(parsed, tree, ids, request.folderId, recursive);
     const direct = await this.tryDirect(authenticated, targets, context.pageUrl);
     if (direct) return this.send(direct, context);
@@ -579,7 +583,7 @@ export class PikPakDownloadService {
           fileId: target.id,
           passCodeToken: share.passCodeToken,
         });
-        this.verifyFileInfo(info, target.id, target.size);
+        const expectedSize = this.verifyFileInfo(info, target.id, target.size);
         const candidates = selectPikPakMediaCandidates(info)
           .filter((media) => media.isOriginal && isAllowedDownloadUrlForPage(pageUrl, media.url));
         if (candidates.length === 0) {
@@ -590,9 +594,9 @@ export class PikPakDownloadService {
         let targetNeedsLogin = false;
         let targetHardError: string | undefined;
         for (const media of candidates) {
-          const integrity = await this.deps.checkIntegrity(media.url, target.size);
+          const integrity = await this.deps.checkIntegrity(media.url, expectedSize);
           if (integrity.ok) {
-            completed = { url: media.url, size: integrity.size ?? target.size };
+            completed = { url: media.url, size: integrity.size ?? expectedSize };
             break;
           }
           if (integrity.needsLogin === false) {
@@ -733,11 +737,13 @@ export class PikPakDownloadService {
     return { ok: true, items };
   }
 
-  private verifyFileInfo(info: PikPakFileInfo, id: string, size?: number): void {
+  private verifyFileInfo(info: PikPakFileInfo, id: string, size?: number): number | undefined {
     if ((info.id !== undefined && info.id !== id)
       || (size !== undefined && info.size !== undefined && Number(info.size) !== size)) {
       throw new PikPakServiceError("PikPak 文件详情与所选项目的 ID 或大小不符，已停止下载。");
     }
+    const detailSize = Number(info.size);
+    return size ?? (info.id === id && Number.isSafeInteger(detailSize) && detailSize > 0 ? detailSize : undefined);
   }
 
   private async resolveOwnMedia(
@@ -747,11 +753,11 @@ export class PikPakDownloadService {
   ): Promise<{ url: string; size?: number } | null> {
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const info = await client.getOwnFile(ownId);
-      this.verifyFileInfo(info, ownId, expectedSize);
+      const size = this.verifyFileInfo(info, ownId, expectedSize);
       const candidates = selectPikPakMediaCandidates(info).filter((media) => media.isOriginal);
       for (const media of candidates) {
-        const integrity = await this.deps.checkIntegrity(media.url, expectedSize);
-        if (integrity.ok) return { url: media.url, size: integrity.size ?? expectedSize };
+        const integrity = await this.deps.checkIntegrity(media.url, size);
+        if (integrity.ok) return { url: media.url, size: integrity.size ?? size };
       }
       if (attempt < 5) await this.deps.sleep(400);
     }
@@ -857,15 +863,19 @@ export class PikPakDownloadService {
     return left === right || normalize(left) === normalize(right);
   }
 
-  private async getTree(share: ShareContext, rootOnly = false): Promise<ShareTree> {
+  private async getTree(
+    share: ShareContext,
+    { rootOnly, fileId, scopeId }: { rootOnly?: boolean; fileId?: string; scopeId?: string },
+  ): Promise<ShareTree> {
     const now = this.now();
     const cacheable = !share.authenticated || !!share.accountId;
-    const cached = cacheable ? this.treeCache.get(this.treeKey(share)) : undefined;
+    const cached = cacheable && !fileId ? this.treeCache.get(this.treeKey(share)) : undefined;
     if (cached && now - cached.at < TREE_CACHE_MS) return cached.tree;
     const tree: ShareTree = { folders: [], files: [] };
     const visitedFolders = new Set<string>();
     let totalEntries = 0;
     const entryIds = new Set<string>();
+    let foundFile = false;
 
     const walk = async (
       parentId: string,
@@ -909,6 +919,7 @@ export class PikPakDownloadService {
             tree.folders.push(folder);
             folders.push(folder);
           } else {
+            if (fileId === entry.id) foundFile = true;
             tree.files.push({
               ...entry,
               relativePath,
@@ -925,7 +936,11 @@ export class PikPakDownloadService {
         if (page + 1 >= MAX_PAGES) throw new PikPakServiceError("PikPak 分享目录分页过多。");
       }
       if (rootOnly) return;
+      // 精确文件只在完成本层全部分页后命中。已知目标目录时跳过无关分支。
+      if (foundFile) return;
+      const branch = fileId && scopeId ? folders.find(folder => folder.id === scopeId) : undefined;
       for (const folder of folders) {
+        if (branch && branch !== folder) continue;
         await walk(
           folder.id,
           [...ancestorIds, folder.id],
@@ -933,10 +948,11 @@ export class PikPakDownloadService {
           folder.relativePath,
           depth + 1,
         );
+        if (foundFile) break;
       }
     };
     await walk("", [], [], "", 1);
-    if (!cacheable || (rootOnly && tree.folders.length > 0)) return tree;
+    if (!cacheable || fileId || (rootOnly && tree.folders.length > 0)) return tree;
     this.treeCache.set(this.treeKey(share), { at: this.now(), tree });
     if (this.treeCache.size > 32) {
       const oldest = this.treeCache.keys().next().value;

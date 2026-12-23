@@ -43,7 +43,7 @@ import {
 import { buildTabView } from "./tab-view";
 import { allRows } from "./view-model";
 import type { CandidateRow, TabView } from "./protocol";
-import { isAllowedDownloadUrlForPage, isPrivateHostname } from "@/utils/cloud-sites";
+import { isAllowedDownloadUrlForPage, isPikPakThumbnailUrl, isPrivateHostname } from "@/utils/cloud-sites";
 import { getSystemProxy } from "@/utils/system-proxy";
 import { upgradeXImageUrl } from "@/utils/x-image";
 import type { CloudDownloadItem, CloudDownloadTaskResult } from "./protocol";
@@ -409,6 +409,9 @@ async function sendCandidateVariant(
   variant: MediaCandidateVariant,
   channel: SendChannel | undefined,
 ): Promise<SendResult> {
+  if (isPikPakThumbnailUrl(variant.videoUrl) || isPikPakThumbnailUrl(variant.audioUrl)) {
+    return { success: false, message: t("float.pikpakThumbnail") };
+  }
   // 从嗅探到的资源取回当时的 cookies / headers（requestHeaderCache 可能已过期）。
   const stored = getResources(tabId);
   // 播放器没请求过的档（其它清晰度 / 主清单）没有自己的记录：退回同一候选里同域名的资源，
@@ -587,6 +590,9 @@ export async function downloadResources(
 ): Promise<SendResult> {
   const wanted = new Set(resourceIds);
   const resources = getResources(tabId).filter((r) => wanted.has(r.id));
+  if (resources.some(r => isPikPakThumbnailUrl(r.url) || isPikPakThumbnailUrl(r.finalUrl))) {
+    return { success: false, message: t("float.pikpakThumbnail") };
+  }
   if (resources.length === 0) return { success: false, message: "No items" };
   const pageUrl = getTabPageUrl(tabId);
   const pageHost = hostOf(pageUrl);
@@ -645,6 +651,7 @@ export async function downloadUrls(
   channel: SendChannel | undefined,
 ): Promise<SendResult> {
   const unique = [...new Set(urls.map((u) => u.trim()).filter(Boolean))];
+  if (unique.some(isPikPakThumbnailUrl)) return { success: false, message: t("float.pikpakThumbnail") };
   if (unique.length === 0) return { success: false, message: "No items" };
   const viewTabId = tabId !== undefined && tabId >= 0 ? tabId : null;
   const pageUrl = viewTabId !== null ? getTabPageUrl(viewTabId) : "";

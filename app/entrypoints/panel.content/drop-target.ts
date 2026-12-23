@@ -516,7 +516,7 @@ export function matchPikPakItem<T extends PikPakNameMatchable>(
 }
 
 const PIKPAK_FILE_NAME_PATTERN = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts|mp3|m4a|flac|wav|ape|ogg|pdf|docx?|xlsx?|pptx?|txt|epub|mobi|zip|rar|7z|tar|gz|iso|apk|exe|msi)(?:\s|$)/i;
-const PIKPAK_CARD_SELECTOR = ".file-item, .fileItem, .FileItem, .file-card, .fileCard, .FileCard, .file-row, .file-preview, .preview-dialog, [role='dialog'], [data-file-id]";
+const PIKPAK_CARD_SELECTOR = ".file-item, .file-item-flow, .fileItem, .FileItem, .file-card, .fileCard, .FileCard, .file-row, .file-preview, .preview-dialog, [role='dialog'], [data-file-id]";
 const PIKPAK_VARIANT_SELECTOR = "[class*='file-item'], [class*='fileItem'], [class*='file-card'], [class*='fileCard'], [class*='FileCard'], [class*='FileItem']";
 /** 缩略图容器的兜底选择器：只有找不到真正的卡片时才退到这里。 */
 const PIKPAK_FALLBACK_CARD_SELECTOR = "[data-file-event]";
@@ -566,7 +566,7 @@ function pikPakNameHint(element: Element): { name: string | null; card: Element;
   );
   const title = cleanFileName(titleNode?.getAttribute("title") ?? scope.getAttribute?.("title"));
   if (title) return { name: title, card: scope, found: true };
-  const nameNode = scope.querySelector?.(".name-box, .name, .file-name, [class*='file-name'], [class*='fileName']");
+  const nameNode = scope.querySelector?.(".header-info-box__name, .name-box, .name, .file-name, [class*='file-name'], [class*='fileName']");
   const nodeText = cleanFileName(nameNode?.textContent ?? (scope.matches?.(".name-box, .name") ? scope.textContent : ""));
   if (nodeText && nodeText.length <= 400) return { name: nodeText, card: scope, found: true };
   const imgAlt = cleanFileName(scope.querySelector?.("img[alt]")?.getAttribute("alt"));
@@ -598,11 +598,27 @@ export function resolveDropTargetAt(x: number, y: number, doc: Document = docume
     const card = hint.card;
     const routeId = new URL(doc.location.href).pathname.split("/")[3] || undefined;
     const parentId = card.closest?.("[data-parent-id]")?.getAttribute("data-parent-id") ?? undefined;
-    const fileId = card.closest?.("[data-file-id]")?.getAttribute("data-file-id")
+    const explicitId = card.closest?.("[data-file-id]")?.getAttribute("data-file-id")
       || card.getAttribute("data-file-id") || undefined;
-    const img = card.querySelector?.("img");
+    // PikPak 的网格和列表把原文件 ID 放在 .file-item 外层的 li.row 上。
+    // 只认本行，不向对话框外或相邻卡片取 ID。行复用期间拒绝冲突的标识。
+    const parent = card.parentElement;
+    const row = card.localName === "li" ? card : parent;
+    const isFileRow = row?.localName === "li" && row.matches(".row") && row.hasAttribute("data-file-event");
+    const rowId = isFileRow ? row.getAttribute("id") : null;
+    const encodedId = isFileRow ? row.getAttribute("data-encoded-id") : null;
+    if (rowId && encodedId && rowId !== encodedId && encodeURIComponent(rowId) !== encodedId) {
+      return { kind: "none", reason: "no-target" };
+    }
+    const id = rowId || encodedId;
+    if (id && explicitId && id !== explicitId) return { kind: "none", reason: "no-target" };
+    const fileId = explicitId || id || undefined;
+    const label = isFileRow ? cleanFileName(row.getAttribute("aria-label")) : null;
+    if (label && hint.name && label !== hint.name) return { kind: "none", reason: "no-target" };
+    // 瀑布流首图是文件类型图标，实际视频截图位于 .file-cover。
+    const img = card.querySelector?.(".file-cover")?.querySelector("img") ?? card.querySelector?.("img");
     const thumbnailKey = pikPakThumbnailKey(img?.currentSrc || img?.getAttribute("src"));
-    return { kind: "pikpak", nameHint: hint.name, tag: card.localName, element: card,
+    return { kind: "pikpak", nameHint: label || hint.name, tag: card.localName, element: card,
       fileId, parentId, routeId, thumbnailKey };
   }
 

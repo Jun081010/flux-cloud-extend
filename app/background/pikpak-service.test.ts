@@ -56,6 +56,7 @@ function fixture() {
   let now = 1_000;
   let driveFiles: Array<{ id: string; name: string; kind: string; size?: number }> = [];
   const state = {
+    detailSize: undefined as number | undefined,
     duplicateRestore: false,
     mismatch: false,
     rejectBatch: 0,
@@ -96,7 +97,7 @@ function fixture() {
           return {
             id: state.mismatch ? "wrong" : input.fileId,
             name: input.fileId,
-            size: shareFiles.find((file) => file.id === input.fileId)?.size,
+            size: state.detailSize ?? shareFiles.find((file) => file.id === input.fileId)?.size,
             web_content_link: `https://cdn.mypikpak.com/share/${input.fileId}.bin`,
             ...(state.useOriginalMedia ? {
               medias: [{
@@ -558,6 +559,54 @@ test("末批拒收且计数为零时不能把部分送达报成成功", async ()
   assert.equal(result.ok, false);
   assert.equal(result.sent, 100);
   assert.equal(result.failed, 1);
+});
+
+test("精确拖拽的文件不受无关子目录失败影响，完整快照仍检查子目录", async () => {
+  const f = fixture();
+  f.shareFiles = [
+    { id: "a", name: "01.mp4", kind: "drive#file", size: 10 },
+    { id: "b", name: "01.mp4", kind: "drive#file", size: 12 },
+    { id: "other", name: "other", kind: "drive#folder" },
+    { id: "broken", name: "unknown", kind: "unknown", parentId: "other" },
+  ];
+  const snapshot = await f.service.handle({ op: "snapshot", ids: ["b"] }, context);
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.items.find(item => item.id === "b").parentId, "");
+  const result = await f.service.handle({ op: "download", ids: ["b"], folderId: "", recursive: false }, context);
+  assert.equal(result.sent, 1);
+  assert.deepEqual(f.downloads[0].items.map(item => item.url), ["https://cdn.mypikpak.com/share/b.bin"]);
+  assert.ok(!f.clientCalls.some(call => call.method === "listFolder" && call.input.parentId));
+  assert.equal((await f.service.handle({ op: "snapshot" }, context)).ok, false);
+});
+
+test("子目录拖拽跳过损坏的兄弟目录，校验目录归属并保留相对路径", async () => {
+  const f = fixture();
+  f.shareFiles = [
+    { id: "other", name: "other", kind: "drive#folder" },
+    { id: "broken", name: "unknown", kind: "unknown", parentId: "other" },
+    { id: "target", name: "Album", kind: "drive#folder" },
+    { id: "b", name: "02.mp4", kind: "drive#file", size: 12, parentId: "target" },
+  ];
+  const page = { ...context, pageUrl: context.pageUrl + "/target" };
+  const snapshot = await f.service.handle({ op: "snapshot", ids: ["b"] }, page);
+  assert.equal(snapshot.items.find(item => item.id === "b").parentId, "target");
+  const req = { op: "download", ids: ["b"], folderId: "target", recursive: false };
+  assert.equal((await f.service.handle(req, page)).sent, 1);
+  assert.equal(f.downloads[0].items[0].relativePath, "Album");
+  assert.ok(!f.clientCalls.some(call => call.method === "listFolder" && call.input.parentId === "other"));
+  assert.equal((await f.service.handle({ ...req, folderId: "" }, page)).ok, false);
+  assert.equal(f.downloads.length, 1);
+});
+
+test("列表无大小时用同 ID 的详情大小探测，大小冲突仍拒绝", async () => {
+  const f = fixture();
+  f.state.detailSize = 42;
+  f.shareFiles = [{ id: "a", name: "clip.mp4", kind: "drive#file" },
+    { id: "b", name: "other.mp4", kind: "drive#file", size: 7 }];
+  assert.equal((await f.service.handle({ op: "download", ids: ["a"] }, context)).sent, 1);
+  assert.deepEqual(f.logValues[0], { integrity: { url: "https://cdn.mypikpak.com/share/a.bin", size: 42 } });
+  assert.equal((await f.service.handle({ op: "download", ids: ["b"] }, context)).ok, false);
+  assert.equal(f.downloads.length, 1);
 });
 
 test("根目录首屏不遍历子目录，完整快照不能复用半棵树", async () => {
