@@ -17,7 +17,10 @@ const protocolUrl = new URL("./protocol.ts", import.meta.url).href;
 
 const emptyModule = "export const browser = {}; export const t = () => ''; export const isAndroidPlatform = () => false; export const notify = () => {}; export const sleep = async () => {}; export const extractCleanFilename = () => ''; export const candidateFilename = () => ''; export const defaultCandidateVariant = () => undefined; export const sendBatchDownloadRequest = async () => ({ success: true }); export const warmupNativeHost = async () => {}; export const getCachedSettings = async () => ({}); export const extractAuthFromCache = () => undefined; export const requestHeaderCache = () => undefined; export const withBrowserUserAgent = (h) => h; export const describeSendError = (e) => String(e); export const openProtocolUrl = async () => {}; export const resolveSaveDir = async () => undefined; export const shouldNotifyChannel = async () => false; export const withRuleHeaders = (_u, _r, h) => h; export const incrementStat = async () => {}; export const maybeArmTaskPollForChannel = () => {}; export const findStoredResource = () => undefined; export const getResources = () => []; export const getTabPageUrl = () => ''; export const mergeStoredHeaders = () => ({}); export const sameOrigin = () => false; export const buildTabView = async () => ({}); export const allRows = () => []; export const findAudioPair = () => null; export const xMediaFilename = () => ''; export const upgradeXImageUrl = (u) => u;";
 const emptyModuleSource = emptyModule + " export const getSystemProxy = async () => null; export const parseP2PName = () => undefined; export const isFragmentMediaUrl = () => false; export const isIncompleteFragmentResource = () => false;";
-const senderMock = `export const sendToFluxDown = (input) => { globalThis.__cloudDownloadSends.push(input); return Promise.resolve({ success: true, sent: 1, failed: 0 }); }; export const describeSendError = (e) => String(e); export const openProtocolUrl = async () => {}; export const resolveSaveDir = async () => undefined; export const shouldNotifyChannel = async () => false; export const withRuleHeaders = (_u, _r, h) => h;`;
+const senderMock = `export const sendToFluxDown = (input) => { globalThis.__cloudDownloadSends.push(input);
+  if (input.url.endsWith('/throw')) throw new Error('offline');
+  if (input.url.endsWith('/timeout')) return Promise.resolve({ success:false, message:'native_delivery_uncertain_timeout' });
+  return Promise.resolve({ success: true, sent: 1, failed: 0 }); }; export const describeSendError = (e) => String(e); export const openProtocolUrl = async () => {}; export const resolveSaveDir = async () => undefined; export const shouldNotifyChannel = async () => false; export const withRuleHeaders = (_u, _r, h) => h;`;
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -45,6 +48,19 @@ function item(value: unknown) {
 }
 
 describe("downloadCloudItems", () => {
+  for (const event of ["throw", "timeout"]) {
+    test(`下载桥 ${event} 时保留已确认数量并停止发送后续任务`, async () => {
+      sendCalls.length = 0;
+      const items = ["first", event, "last"].map(name => ({ url: "https://d.pcs.baidu.com/file/" + name }));
+      const result = await downloads.downloadCloudItems(items, 7, "https://pan.baidu.com/s/abc");
+      assert.equal(result.success, false);
+      assert.equal(result.sent, 1);
+      assert.equal(result.failed, 0);
+      assert.equal(result.deliveryUncertain, true);
+      assert.deepEqual(sendCalls.map(call => call.url), items.slice(0, 2).map(item => item.url));
+    });
+  }
+
   test("公开白名单直链：保留 Cookie 与合法头，剥离 Origin/Referer/Cookie 危险请求头", async () => {
     sendCalls.length = 0;
     const result = await downloads.downloadCloudItems(item({

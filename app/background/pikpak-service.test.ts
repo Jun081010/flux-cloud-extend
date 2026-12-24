@@ -20,6 +20,8 @@ interface ClientCall {
 }
 
 interface MockShareFile {
+  parent_id?: string;
+  thumbnailKey?: string;
   id: string;
   name: string;
   kind: string;
@@ -38,6 +40,7 @@ registerHooks({
     if (specifier === "./protocol") return { url: protocolUrl, shortCircuit: true };
     if (specifier === "@/utils/cloud-sites") return { url: sitesUrl, shortCircuit: true };
     if (specifier === "@/utils/pikpak") return { url: pikpakUrl, shortCircuit: true };
+    if (specifier === "./filename") return { url: new URL("../utils/filename.ts", import.meta.url).href, shortCircuit: true };
     return next(specifier, context);
   },
 });
@@ -54,8 +57,16 @@ function fixture() {
   const clientCalls: ClientCall[] = [];
   let consent: "unknown" | "allow" | "deny" = "unknown";
   let now = 1_000;
-  let driveFiles: Array<{ id: string; name: string; kind: string; size?: number }> = [];
+  const driveFiles: Array<{ id: string; name: string; kind: string; size?: number }> = [];
   const state = {
+    missingId: false,
+    wrongRestore: false,
+    sharedUrl: false,
+    detailHash: undefined as string | undefined,
+    detailName: undefined as string | undefined,
+    throwBatch: 0,
+    brokenFolder: "",
+    checkedNames: [] as (string | undefined)[],
     detailSize: undefined as number | undefined,
     duplicateRestore: false,
     mismatch: false,
@@ -88,6 +99,7 @@ function fixture() {
         },
         async listFolder(input) {
           clientCalls.push({ method: "listFolder", input: { ...input } });
+          if (state.brokenFolder && state.brokenFolder === input.parentId) throw Error("broken branch");
           return {
             files: shareFiles.filter((entry) => (entry.parentId ?? "") === (input.parentId ?? "")),
           };
@@ -95,10 +107,11 @@ function fixture() {
         async getShareFileInfo(input) {
           clientCalls.push({ method: "getShareFileInfo", input: { ...input } });
           return {
-            id: state.mismatch ? "wrong" : input.fileId,
-            name: input.fileId,
+            id: state.missingId ? undefined : state.mismatch ? "wrong" : input.fileId,
+            name: state.detailName ?? shareFiles.find(file => file.id === input.fileId)?.name,
             size: state.detailSize ?? shareFiles.find((file) => file.id === input.fileId)?.size,
-            web_content_link: `https://cdn.mypikpak.com/share/${input.fileId}.bin`,
+            hash: state.detailHash,
+            web_content_link: `https://cdn.mypikpak.com/share/${state.sharedUrl ? "same" : input.fileId}.bin`,
             ...(state.useOriginalMedia ? {
               medias: [{
                 media_name: "Original",
@@ -111,7 +124,7 @@ function fixture() {
         },
         async restoreFiles(input) {
           clientCalls.push({ method: "restoreFiles", input: { ...input } });
-          driveFiles = state.restoreWithTrace
+          const created = state.restoreWithTrace
             ? input.fileIds.map((id) => {
               const source = shareFiles.find((entry) => entry.id === id);
               return { id: `own-${id}`, name: source?.name ?? "same.bin", kind: "drive#file", size: source?.size };
@@ -120,14 +133,16 @@ function fixture() {
               const source = shareFiles.find((entry) => entry.id === id);
               return { id: `new-${id}`, hash: source?.hash, name: source?.name ?? "same.bin", kind: "drive#file", size: source?.size };
             });
-          if (state.duplicateRestore && driveFiles[0]) driveFiles.push({ ...driveFiles[0], id: "unrelated" });
+          driveFiles.push(...created);
+          if (state.duplicateRestore && created[0]) driveFiles.push({ ...created[0], id: "unrelated" });
           return state.restoreWithTrace ? Object.fromEntries(input.fileIds.map((id) => [id, `own-${id}`])) : {};
         },
         async getOwnFile(fileId) {
           clientCalls.push({ method: "getOwnFile", input: { fileId } });
           return {
             id: fileId,
-            name: "same.bin",
+            name: state.wrongRestore ? "other.mp4" : driveFiles.find(file => file.id === fileId)?.name,
+            hash: state.wrongRestore ? "f".repeat(40) : undefined,
             size: driveFiles.find((file) => file.id === fileId)?.size,
             web_content_link: `https://cdn.mypikpak.com/own/${fileId}.bin`,
           };
@@ -157,7 +172,8 @@ function fixture() {
       storageKeys.push(`setConsent:${value}`);
       consent = value;
     },
-    async checkIntegrity(url, size) {
+    async checkIntegrity(url, size, expectedFilename) {
+      state.checkedNames.push(expectedFilename);
       logValues.push({ integrity: { url, size } });
       if (state.integrityNetworkError && url.includes("/share/")) {
         return { ok: false, reason: "无法访问媒体地址（网络错误或超时）", needsLogin: false };
@@ -167,6 +183,7 @@ function fixture() {
         : { ok: true, size };
     },
     async download(items, requestContext) {
+      if (state.throwBatch === downloads.length + 1) throw Error("interrupted");
       downloads.push({ items, ...requestContext });
       if (state.rejectBatch === downloads.length) return { success: false, sent: 0, failed: 0 };
       return { success: true, sent: items.length, failed: 0 };
@@ -607,6 +624,126 @@ test("列表无大小时用同 ID 的详情大小探测，大小冲突仍拒绝"
   assert.deepEqual(f.logValues[0], { integrity: { url: "https://cdn.mypikpak.com/share/a.bin", size: 42 } });
   assert.equal((await f.service.handle({ op: "download", ids: ["b"] }, context)).ok, false);
   assert.equal(f.downloads.length, 1);
+});
+
+test("详情必须确认原件 ID 与文件名，缺少 ID 或返回另一名称不能提交", async () => {
+  for (const change of [{ missingId: true }, { detailName: "other.mp4" }]) {
+    const f = fixture();
+    Object.assign(f.state, change);
+    const result = await f.service.handle({ op: "download", ids: ["root-file"] }, context);
+    assert.equal(result.ok, false);
+    assert.equal(f.downloads.length, 0);
+    assert.equal(f.state.checkedNames.length, 0);
+  }
+});
+
+test("详情摘要冲突、不同内容共用地址以及错误转存映射不得移动或发送", async () => {
+  for (const scenario of ["detail", "url", "restore"]) {
+    const f = fixture();
+    f.shareFiles = ["a", "b"].map(id => ({ id, name: id + ".mp4", kind: "drive#file", size: 10, hash: id.repeat(40) }));
+    if (scenario === "detail") f.state.detailHash = "f".repeat(40);
+    if (scenario === "url") f.state.sharedUrl = true;
+    if (scenario === "restore") {
+      f.state.wrongRestore = true;
+      f.consent = "allow";
+      f.failIntegrity = true;
+    }
+    const result = await f.service.handle({ op: "download", folderId: "", ids: ["a", "b"] }, context);
+    assert.equal(result.ok, false, scenario);
+    assert.equal(f.downloads.length, 0);
+    assert.ok(!f.clientCalls.some(call => call.method === "moveFiles"));
+  }
+});
+
+test("原件探测收到分享文件名，包含转存后解析", async () => {
+  const f = fixture();
+  f.shareFiles = [{ id: "a", name: "A.mp4", size: 10, kind: "drive#file" }];
+  f.failIntegrity = true;
+  f.consent = "allow";
+  assert.equal((await f.service.handle({ op: "download", ids: ["a"] }, context)).sent, 1);
+  assert.deepEqual(f.state.checkedNames, ["A.mp4", "A.mp4", "A.mp4"]);
+});
+
+test("用户选中条目后，类型、名称或大小变化均停止，不展开替代目录", async () => {
+  for (const change of [{ kind: "drive#folder" }, { name: "other.mp4" }, { size: 101 }]) {
+    const f = fixture();
+    const file = { id: "a", name: "A.mp4", kind: "drive#file", size: 100 };
+    f.shareFiles = [file];
+    const expected = (await f.service.handle({ op: "list" }, context)).items;
+    f.shareFiles = [{ ...file, ...change }, { ...file, id: "child", parentId: "a" }];
+    for (const recursive of [false, true]) {
+      const result = await f.service.handle({ op: "download", folderId: "", ids: ["a"], expected, recursive }, context);
+      assert.equal(result.ok, false);
+    }
+    assert.equal(f.downloads.length, 0);
+  }
+  const f = fixture();
+  assert.equal((await f.service.handle({ op: "download", folderId: "", ids: ["folder"], recursive: false }, context)).ok, false);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("拒绝子目录明确的父级冲突，分享根目录允许原网盘父级", async () => {
+  const f = fixture();
+  f.shareFiles = [{ id: "d", kind: "drive#folder", name: "D", parent_id: "drive-root" },
+    { id: "a", name: "a.mp4", kind: "drive#file", parentId: "d", parent_id: "other" }];
+  assert.equal((await f.service.handle({ op: "list" }, context)).ok, true);
+  assert.equal((await f.service.handle({ op: "snapshot" }, context)).ok, false);
+  assert.equal((await f.service.handle({ op: "download", folderId: "d", ids: ["a"] }, context)).ok, false);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("列表刷新与默认递归勾选都使用本次目录归属", async () => {
+  const f = fixture();
+  await f.service.handle({ op: "snapshot" }, context);
+  f.shareFiles = [{ id: "folder", name: "folder", kind: "drive#folder" },
+    { id: "root-file", name: "same.bin", kind: "drive#file", size: 10, parentId: "folder" }];
+  const fresh = await f.service.handle({ op: "list", folderId: "" }, context);
+  assert.deepEqual(fresh.items.map(x => x.id), ["folder"]);
+  assert.equal((await f.service.handle({ op: "download", folderId: "", ids: ["root-file"], recursive: true }, context)).ok, false);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("深层文件夹浏览、快照、勾选能绕过无关网络错误，整树仍应失败", async () => {
+  const f = fixture();
+  f.state.brokenFolder = "bad";
+  f.shareFiles = [{ id: "bad", name: "bad", kind: "drive#folder" },
+    { id: "d", name: "D", kind: "drive#folder" },
+    { id: "e", name: "E", kind: "drive#folder", parentId: "d" },
+    { id: "a", name: "a.mp4", kind: "drive#file", parentId: "e", size: 100 }];
+  const page = { ...context, pageUrl: context.pageUrl + "/e" };
+  assert.deepEqual((await f.service.handle({ op: "list" }, page)).path, ["D", "E"]);
+  assert.equal((await f.service.handle({ op: "snapshot", ids: ["a"] }, page)).ok, true);
+  assert.equal((await f.service.handle({ op: "download", folderId: "e", ids: ["a"], recursive: true }, page)).sent, 1);
+  assert.equal((await f.service.handle({ op: "snapshot" }, context)).ok, false);
+  assert.equal((await f.service.handle({ op: "download", folderId: "bad" }, page)).ok, false);
+  assert.equal(f.downloads.length, 1);
+});
+
+test("全选 1001 项按原选择分批，不额外下载后来新增项", async () => {
+  const f = fixture();
+  const files = Array.from({ length: 1001 }, (_, i) => ({ id: "f" + i, name: i + ".jpg", kind: "drive#file", size: 10 }));
+  f.shareFiles = files;
+  const expected = (await f.service.handle({ op: "list" }, context)).items;
+  f.shareFiles = [...files, { ...files[0], id: "extra" }];
+  const result = await f.service.handle({ op: "download", ids: files.map(x => x.id), expected, folderId: "", recursive: true }, context);
+  assert.equal(result.sent, 1001);
+  assert.deepEqual(f.downloads.map(x => x.items.length), [...Array(10).fill(100), 1]);
+  assert.ok(!f.downloads.flatMap(x => x.items).some(x => x.url.includes("extra")));
+});
+
+test("第二批抛异常保留已送计数并阻止自动重送，首批状态不明也不重发", async () => {
+  for (const batch of [1, 2]) {
+    const f = fixture();
+    f.shareFiles = Array.from({ length: 101 }, (_, i) => ({ id: "f" + i, name: i + ".mp4", kind: "drive#file", size: 10 }));
+    f.state.throwBatch = batch;
+    const r = await f.service.handle({ op: "auto" }, context);
+    assert.equal(r.ok, false);
+    assert.equal(r.sent, (batch - 1) * 100);
+    assert.match(r.error, /核对/);
+    f.state.throwBatch = 0;
+    assert.equal((await f.service.handle({ op: "auto" }, context)).ok, false);
+    assert.equal(f.downloads.length, batch - 1);
+  }
 });
 
 test("根目录首屏不遍历子目录，完整快照不能复用半棵树", async () => {

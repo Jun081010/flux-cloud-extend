@@ -91,6 +91,112 @@ function rangeResponse(total: number, offset: number, headers: Record<string, st
   });
 }
 
+describe("PikPak 视频原件校验", () => {
+  const url = "https://cdn.example/download";
+  const hardError = { ok: false, needsLogin: false };
+
+  test("视频尾随点、其他视频后缀和响应中的封面文件名不能绕过校验", async () => {
+    for (const expectedFilename of ["A.mp4.", "A.m2v", "A.mp4"]) {
+      let calls = 0;
+      const result = await checkPikPakMediaIntegrity(url, {
+        expectedFilename, size: 100,
+        fetch: async () => rangeResponse(100, [0, 50, 99][calls++], {
+          "Content-Type": expectedFilename === "A.mp4" ? "application/octet-stream" : "image/gif",
+          "Content-Disposition": "inline; filename*=UTF-8''cover%2Egif",
+        }),
+      });
+      expect(result).toMatchObject(hardError);
+      expect(calls).toBe(1);
+    }
+  });
+
+  test("图片 MIME 即使三段 Range 和详情大小都匹配也立即拒绝", async () => {
+    let calls = 0;
+    const result = await checkPikPakMediaIntegrity(url, {
+      expectedFilename: "电影.MP4",
+      size: "100",
+      fetch: async () => rangeResponse(100, [0, 50, 99][calls++], { "Content-Type": "Image/PNG; charset=binary" }),
+    });
+    expect(result).toMatchObject(hardError);
+    expect(calls).toBe(1);
+  });
+
+  test("每段均检查最终地址，重定向到封面、预览或缩略图时停止", async () => {
+    for (const finalUrl of [
+      "https://cdn.example/assets/42.webp?token=x",
+      "https://cdn.example/cover/42",
+      "https://cdn.example/preview/42",
+      "https://sg-thumbnail-drive.mypikpak.com/file",
+      "https://cdn.example/v0/screenshot-thumbnails/42/720",
+    ]) {
+      let calls = 0;
+      const result = await checkPikPakMediaIntegrity(url, {
+        expectedFilename: "clip.mkv",
+        size: 100,
+        fetch: async () => {
+          const response = rangeResponse(100, [0, 50, 99][calls++], { "Content-Type": "application/octet-stream" });
+          if (calls === 2) {
+            Object.defineProperties(response, {
+              url: { value: finalUrl },
+              redirected: { value: true },
+            });
+          }
+          return response;
+        },
+      });
+      expect(result).toMatchObject(hardError);
+      expect(calls).toBe(2);
+    }
+  });
+
+  test("视频的明确图片和缩略图候选在大小未知时也不发请求", async () => {
+    let calls = 0;
+    for (const path of ["files/42%2EJPG?sig=x", "files/42.png", "thumb/42", "thumbnail/42", "poster/42"]) {
+      const result = await checkPikPakMediaIntegrity("https://cdn.example/" + path, {
+        expectedFilename: "clip.mov",
+        fetch: async () => rangeResponse(100, calls++),
+      });
+      expect(result).toMatchObject(hardError);
+    }
+    expect(calls).toBe(0);
+  });
+
+  test("视频地址无明确图片特征且完全缺少大小时保留原有判断", async () => {
+    let calls = 0;
+    const result = await checkPikPakMediaIntegrity(url, {
+      expectedFilename: "clip.mp4",
+      fetch: async () => rangeResponse(100, calls++),
+    });
+    expect(result).toMatchObject({ ok: false, needsLogin: true });
+    expect(calls).toBe(0);
+  });
+
+  test("原图、未指定文件名、通用二进制和正常 MP4 重定向保留三段探测", async () => {
+    for (const [expectedFilename, path, mime] of [
+      ["cover.png", "cover.png", "image/png"],
+      [undefined, "file", "image/png"],
+      ["clip.mp4", "file?cover=poster.jpg", "application/octet-stream"],
+      ["discovery.mp4", "discovery.mp4", "video/mp4"],
+    ] as const) {
+      let calls = 0;
+      const result = await checkPikPakMediaIntegrity("https://cdn.example/" + path, {
+        expectedFilename,
+        size: 100,
+        fetch: async () => {
+          const response = rangeResponse(100, [0, 50, 99][calls++], { "Content-Type": mime });
+          Object.defineProperties(response, {
+            url: { value: "https://edge.example/" + path },
+            redirected: { value: true },
+          });
+          return response;
+        },
+      });
+      expect(result).toEqual({ ok: true, size: 100 });
+      expect(calls).toBe(3);
+    }
+  });
+});
+
 describe("PikPak 匿名媒体完整性", () => {
   test("首段、中段和尾段 Range 均可访问且与总大小一致", async () => {
     const urls: string[] = [];

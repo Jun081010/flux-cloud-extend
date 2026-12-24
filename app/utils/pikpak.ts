@@ -1,3 +1,5 @@
+import { parseContentDispositionFilename } from "./filename";
+
 export interface PikPakShareUrl {
   shareId: string;
   fileId?: string;
@@ -59,6 +61,7 @@ export interface PikPakMedia {
 
 export interface PikPakFileInfo {
   id?: string;
+  hash?: string;
   name?: string;
   size?: number | string;
   web_content_link?: string;
@@ -73,6 +76,8 @@ export interface PikPakSelectedMedia {
 }
 
 export interface CheckPikPakMediaIntegrityOptions {
+  /** 原文件名。仅视频扩展名启用图片和预览检查。 */
+  expectedFilename?: string;
   fetch?: PikPakFetch;
   size?: number | string;
   timeoutMs?: number;
@@ -501,6 +506,29 @@ function identityEncoding(response: Response): boolean {
   return encoding === "" || encoding === "identity";
 }
 
+const VIDEO_FILENAME = /\.(?:mp4|m4v|mkv|avi|mov|wmv|flv|webm|ts|m2ts|mts|m2v|mpv|mpg|mpeg|rmvb|rm|3gp|vob|ogv|asf|f4v|divx|mxf|mk3d)[.\s]*$/i;
+const IMAGE_PATH = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|heic|heif|tiff?|ico|apng)\/?$/i;
+const PREVIEW_PATH = /\/(?:covers?|posters?|previews?|thumbs?|thumbnails?|screenshot-thumbnails?)(?:\/|$)/i;
+const PREVIEW_HOST = /(?:^|[.-])(?:covers?|posters?|previews?|thumbs?|thumbnails?)(?:[.-]|$)/i;
+
+function isVideoPreviewUrl(value: string): boolean {
+  if (!value) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  // 签名参数可能带有封面地址，只看主机名和路径。
+  let path = url.pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // 无法解码时仍检查原始路径。
+  }
+  return PREVIEW_HOST.test(url.hostname) || PREVIEW_PATH.test(path) || IMAGE_PATH.test(path);
+}
+
 const AUTH_CDN_ERROR_PATTERN = /login|unauthor|forbidden|permission|token|auth|expired|signature|denied/i;
 
 async function probeRange(
@@ -509,6 +537,7 @@ async function probeRange(
   offset: number,
   size: number,
   timeoutMs: number,
+  expectVideo: boolean,
 ): Promise<{ ok: true; total: number } | { ok: false; reason: string; needsLogin?: boolean }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -543,6 +572,12 @@ async function probeRange(
         reason: `PikPak CDN 返回错误：${error}`,
         needsLogin: AUTH_CDN_ERROR_PATTERN.test(error),
       };
+    }
+    if (expectVideo && (/^image\//i.test(response.headers.get("content-type")?.trim() ?? "")
+      || IMAGE_PATH.test(parseContentDispositionFilename(response.headers.get("content-disposition") ?? ""))
+      || isVideoPreviewUrl(response.url))) {
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, reason: "媒体响应为图片、封面或预览，无法确认视频原件", needsLogin: false };
     }
     if (!identityEncoding(response)) {
       await response.body?.cancel().catch(() => {});
@@ -591,6 +626,10 @@ export async function checkPikPakMediaIntegrity(
   url: string,
   options: CheckPikPakMediaIntegrityOptions = {},
 ): Promise<CheckPikPakMediaIntegrityResult> {
+  const expectVideo = VIDEO_FILENAME.test(options.expectedFilename?.trim() ?? "");
+  if (expectVideo && isVideoPreviewUrl(url)) {
+    return { ok: false, reason: "媒体地址指向图片、封面或预览，无法确认视频原件", needsLogin: false };
+  }
   const size = parseMediaSize(options.size);
   if (size === undefined) {
     return { ok: false, reason: "文件大小未知或无效，无法确认匿名直链完整性", needsLogin: true };
@@ -609,7 +648,7 @@ export async function checkPikPakMediaIntegrity(
   const offsets = [0, Math.floor(size / 2), size - 1].filter((value, index, values) => values.indexOf(value) === index);
   for (const [index, offset] of offsets.entries()) {
     if (index + 1 > maxProbeBytes) break;
-    const result = await probeRange(fetcher, url, offset, size, timeoutMs);
+    const result = await probeRange(fetcher, url, offset, size, timeoutMs, expectVideo);
     if (!result.ok) return result;
   }
   return { ok: true, size };

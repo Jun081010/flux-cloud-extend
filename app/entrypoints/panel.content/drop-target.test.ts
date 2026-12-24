@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { parseHTML } from "linkedom";
 import type { CandidateRow, TabView } from "@/background/protocol";
 import { DEFAULT_SITE_PROFILE } from "@/utils/site-profiles";
 import type { MediaCandidate } from "@/utils/media-candidates";
@@ -716,10 +717,85 @@ describe("PikPak 分享页落点", () => {
     expect(resolveDropTargetAt(20, 30, pikPakDoc(card)).kind).toBe("none");
   });
 
+  const cover = '<img src="https://sg-thumbnail-drive.mypikpak.com/v0/screenshot-thumbnails/bridge/720">';
+  const article = `<article>${cover}<p>Bridge.mkv</p></article>`;
+
+  function gridDrop(html: string, selector = "img", href?: string) {
+    const { document } = parseHTML(`<html><body>${html}</body></html>`);
+    const hit = document.querySelector(selector);
+    if (!hit) throw Error("夹具缺少落点");
+    return resolveDropTargetAt(10, 20, pikPakDoc(hit, Array.from(document.querySelectorAll("img")), href));
+  }
+
+  test("无 ID 网格只取命中封面所属 article 的可见文件名，保留封面约束", () => {
+    const target = gridDrop(`<article><img src="a.jpg"><p>A.mp4</p></article>${article}`, "article:last-child img");
+    expect(target).toMatchObject({ kind: "pikpak", tag: "article", nameHint: "Bridge.mkv", thumbnailKey: "bridge" });
+    if (target.kind !== "pikpak") throw Error("没有识别封面");
+    const item = { id: "b", name: "Bridge.mkv", thumbnailKey: "bridge" };
+    expect(matchPikPakItem(target.nameHint, [item], target)).toBe(item);
+    expect(matchPikPakItem(target.nameHint, [{ ...item, thumbnailKey: "other" }], target)).toBeNull();
+    expect(matchPikPakItem(target.nameHint, [item, { ...item, id: "c" }], target)).toBeNull();
+  });
+
+  test("无 ID 封面拒绝广告、隐藏或多个名称、多图及标识冲突", () => {
+    for (const html of [
+      `<div class="ad">${article}</div>`,
+      `<article>${cover}<p>广告</p></article>`,
+      `<article>${cover}<p hidden>Bridge.mkv</p></article>`,
+      `<article>${cover}<p style="display:none">Bridge.mkv</p></article>`,
+      `<article>${cover}<p>A.mp4</p><p>Bridge.mkv</p></article>`,
+      `<article>${cover}<p>A.mp4 Bridge.mkv</p></article>`,
+      `<article>${cover}${cover}<p>Bridge.mkv</p></article>`,
+      `<article>${cover}<p data-file-id="old">Bridge.mkv</p></article>`,
+      `<li class="row" data-file-event id="old" data-encoded-id="new">${article}</li>`,
+      `<main>${cover}<p>Bridge.mkv</p></main>`,
+    ]) expect(gridDrop(html).kind).toBe("none");
+  });
+
+  test("无封面键时仍返回完整可见名，保留父目录和路由限制", () => {
+    const target = gridDrop(
+      '<article data-parent-id="dir"><img src="cover.jpg"><p> Bridge 2.mkv </p></article>',
+      "img", "https://mypikpak.com/s/abc/dir",
+    );
+    expect(target).toMatchObject({ kind: "pikpak", nameHint: "Bridge 2.mkv", parentId: "dir", routeId: "dir" });
+    if (target.kind !== "pikpak") throw Error("没有识别封面");
+    expect(target.fileId).toBeUndefined();
+    expect(target.thumbnailKey).toBeUndefined();
+    const dir = { id: "dir", name: "合集", isDir: true };
+    const item = { id: "b", name: "Bridge 2.mkv", parentId: "dir" };
+    expect(matchPikPakItem(target.nameHint, [dir, item], target)).toBe(item);
+    expect(matchPikPakItem(target.nameHint, [item], target)).toBeNull();
+    expect(matchPikPakItem(target.nameHint, [dir, { ...item, parentId: "other" }], target)).toBeNull();
+  });
+
+  test("广告卡片、标点分隔的多个文件名和图片残留 ID 均不按标题回退", () => {
+    expect(gridDrop(`<article class="ad-card">${cover}<p>Bridge.mkv</p></article>`).kind).toBe("none");
+    expect(gridDrop(`<article>${cover}<p>A.mp4、Bridge.mkv</p></article>`).kind).toBe("none");
+    expect(gridDrop('<article><img src="a.jpg" data-encoded-id="old"><p>Bridge.mkv</p></article>').kind).toBe("none");
+    expect(gridDrop('<article><img src="a.jpg" alt="Other.mp4"><p>Bridge.mkv</p></article>').kind).toBe("none");
+  });
+
+  test("无 ID 网格不穿透遮罩，也不从空白处取名", () => {
+    expect(gridDrop(`${article}<div class="mask"></div>`, ".mask").kind).toBe("none");
+    expect(gridDrop(article, "article").kind).toBe("none");
+    expect(gridDrop(article, "body").kind).toBe("none");
+  });
+
   test("PikPak 页面空白处不返回 pikpak 落点", () => {
     const blank = node("div", { class: "page-background" }, { rect: { left: 0, top: 0, width: 1200, height: 800 } });
     const target = resolveDropTargetAt(600, 400, pikPakDoc(blank, []));
     expect(target.kind).toBe("none");
+  });
+
+  test("标题与显示名称冲突、名称被截断、隐藏或没有线索时不提交唯一文件", () => {
+    for (const body of [
+      '<span class="name-box" title="A.mp4">B.mp4</span>',
+      '<span class="name-box" title="合集">B.mp4</span>',
+      '<span class="name" hidden>A.mp4</span><span class="name">B.mp4</span>',
+      "A.mp4 notes", "",
+    ]) expect(gridDrop(`<div class="file-item"><img src="icon.png">${body}</div>`).kind).toBe("none");
+    expect(gridDrop('<aside><article class="file-item"><img src="icon.png"></article></aside>').kind).toBe("none");
+    expect(gridDrop('<div class="file-item" data-file-id="A"><img src="icon.png"></div>')).toMatchObject({ kind: "pikpak", fileId: "A" });
   });
 
   test("按名称精确匹配 PikPak 快照条目；多候选或无提示时绝不猜", () => {
@@ -757,6 +833,7 @@ describe("PikPak 定位边界", () => {
     expect(matchPikPakItem("01.mp4", items)).toBeNull();
   });
   test("过期、冲突、子串和跨目录线索均不得回退到其他目标", () => {
+    expect(matchPikPakItem("101.mp4", [items[2]], { thumbnailKey: "stale" })).toBeNull();
     expect(matchPikPakItem("01.mp4", [items[2]])).toBeNull();
     expect(matchPikPakItem("01.mp4", [items[0]], { thumbnailKey: "stale" })).toBeNull();
     expect(matchPikPakItem("101.mp4", items, { fileId: "a" })).toBeNull();

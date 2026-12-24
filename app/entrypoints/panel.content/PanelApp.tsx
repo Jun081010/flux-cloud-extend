@@ -2,7 +2,7 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { browser } from "wxt/browser";
-import type { CloudPageFile, TabView } from "@/background/protocol";
+import type { CloudPageFile, PikPakPageRequest, TabView } from "@/background/protocol";
 import type { PageConfig } from "@/page/bridge";
 import { mediaElementKey } from "@/page/media-keys";
 import { saveSiteProfile, DEFAULT_SITE_PROFILE } from "@/utils/site-profiles";
@@ -66,13 +66,7 @@ type PikPakPageResult = {
   autoHandled?: boolean;
 };
 
-type PikPakRequestSpec = {
-  op: "list" | "snapshot" | "download" | "auto" | "consent-reset";
-  folderId?: string;
-  ids?: string[];
-  recursive?: boolean;
-  consent?: "allow" | "deny";
-};
+type PikPakRequestSpec = PikPakPageRequest;
 
 type PikPakOutcome = {
   kind: "info" | "consent" | "denied" | "login" | "incomplete";
@@ -295,7 +289,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   const downloadCloudFile = async (file: CloudPageFile): Promise<void> => {
     if (!cloudBrowsable) return;
     if (isPikPakPage) {
-      await runPikPakDownload({ op: "download", folderId: pikpakFolderId, ids: [file.id], recursive: false });
+      await runPikPakDownload({ op: "download", folderId: pikpakFolderId, ids: [file.id], expected: [file], recursive: false });
       return;
     }
     setCloudBusyId(file.id);
@@ -478,7 +472,9 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
 
   const downloadPikPakSelection = async (): Promise<void> => {
     if (pikpakSelected.length === 0) return;
-    await runPikPakDownload({ op: "download", folderId: pikpakFolderId, ids: pikpakSelected, recursive: pikpakRecursive });
+    const selected = new Set(pikpakSelected);
+    const expected = cloudItems.filter(item => selected.has(item.id));
+    await runPikPakDownload({ op: "download", folderId: pikpakFolderId, ids: pikpakSelected, expected, recursive: pikpakRecursive });
   };
 
   const downloadPikPakFolder = async (): Promise<void> => {
@@ -731,10 +727,15 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
       }
       const startUrl = location.href;
       pikpakBusy.current = true;
-      const snapshot = await (target.fileId
+      let snapshot = await (target.fileId
         ? pikpakPageRequest({ op: "snapshot", ids: [target.fileId] })
         : sendAction<"pikpakSnapshot">({ action: "pikpakSnapshot" }))
         .catch((error) => ({ ok: false, error: normalizeCloudError(error) } as PikPakPageResult));
+      // 局部列表中缺封面时不能忽略另一目录中真实存在的冲突封面。
+      if (location.href === startUrl && snapshot?.ok && target.fileId && target.thumbnailKey
+        && !snapshot.items?.find(item => item.id === target.fileId)?.thumbnailKey) {
+        snapshot = await pikpakPageRequest({ op: "snapshot" });
+      }
       pikpakBusy.current = false;
       if (location.href !== startUrl) return false;
       if (!snapshot?.ok) {
@@ -758,6 +759,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
         op: "download",
         folderId: item.parentId,
         ids: [item.id],
+        expected: [item],
         recursive: item.isDir,
       });
       if (!result?.ok) setOpen(true);

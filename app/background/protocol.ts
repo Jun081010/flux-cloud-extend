@@ -460,6 +460,7 @@ export interface CloudDownloadRequestPayload {
 
 export interface CloudDownloadTaskResult {
   success: boolean;
+  deliveryUncertain?: boolean;
   sent: number;
   failed: number;
   message?: string;
@@ -519,12 +520,15 @@ export interface PikPakPageRequest {
   op: PikPakPageOp;
   folderId?: string;
   ids?: string[];
+  /** 用户选中时的条目，仅用于与新目录核对，不能替代目录授权。 */
+  expected?: CloudPageFile[];
   recursive?: boolean;
   consent?: "allow" | "deny";
 }
 
 export interface PikPakPageResult {
   ok: boolean;
+  deliveryUncertain?: boolean;
   items?: CloudPageFile[];
   path?: string[];
   parentId?: string;

@@ -165,9 +165,9 @@ export function pikPakCreateClient(
   return lazyClient;
 }
 
-async function checkIntegrity(url: string, size?: number): Promise<PikPakIntegrityResult> {
+async function checkIntegrity(url: string, size?: number, expectedFilename?: string): Promise<PikPakIntegrityResult> {
   const { checkPikPakMediaIntegrity } = await import("@/utils/pikpak");
-  const result = await checkPikPakMediaIntegrity(url, { size });
+  const result = await checkPikPakMediaIntegrity(url, { size, expectedFilename });
   return result.ok
     ? { ok: true, size: result.size }
     : {

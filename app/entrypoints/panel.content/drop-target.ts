@@ -509,6 +509,8 @@ export function matchPikPakItem<T extends PikPakNameMatchable>(
   const name = nameHint?.trim();
   if (name) {
     pool = pool.filter((item) => item.name.trim() === name);
+    if (!hints.fileId && !route && hints.parentId === undefined && !knownCover
+      && pool.some(item => item.parentId)) return null;
   } else if (!hints.fileId && !knownCover && (route ? route.isDir : items.length !== 1 || items[0].isDir)) {
     return null;
   }
@@ -529,6 +531,36 @@ function cleanFileName(value: string | null | undefined): string | null {
   const text = (value ?? "").trim();
   if (!text || text.length > 400) return null;
   return text;
+}
+
+/** 无站点标记时只认直接命中的单图和同级纯文本标题，不从遮罩、空白或外层网格找图。 */
+function pikPakArticleHint(element: Element) {
+  const card = element.parentElement;
+  if (element.localName !== "img" || !element.getAttribute("src")?.trim() || card?.localName !== "article") return null;
+  if (card.childElementCount !== 2 || card.parentElement?.closest("article")) return null;
+  const title = card.querySelector("p");
+  if (!title || title.childElementCount || title.textContent?.trim() !== card.textContent?.trim()) return null;
+  if (element.closest("a, aside, dialog, [data-ad], [data-ad-slot], [data-encoded-id]")) return null;
+  if (title.closest("[hidden], [aria-hidden='true'], [inert], [data-encoded-id], [data-file-id]")) return null;
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const markers = `${node.id} ${node.className}`;
+    if (/(?:^|[\s_-])(?:ads?|advertisement|sponsored|promo|mask|overlay)(?:[\s_-]|$)/i.test(markers)) return null;
+  }
+  if (title.style.display === "none" || title.style.visibility === "hidden" ||
+      title.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return null;
+
+  const name = cleanFileName(title.textContent);
+  // 首个文件名必须占满标题，不能从多文件文本或附加说明中截取。
+  if (!name) return null;
+  const normalized = name.replace(/[,，、;；|/]/g, " ");
+  if (normalized.match(PIKPAK_FILE_NAME_CAPTURE)?.[1] !== normalized) return null;
+  for (const node of [card, element, title]) {
+    for (const attr of ["title", "aria-label", "alt"]) {
+      const label = node.getAttribute(attr)?.trim();
+      if (label && label !== name) return null;
+    }
+  }
+  return { name, card, found: true };
 }
 
 /**
@@ -556,7 +588,9 @@ function pikPakNameHint(element: Element): { name: string | null; card: Element;
   }
   card ??= variant;
   const scope: Element = card ?? fallbackCard ?? nameAnchor ?? element;
-  if (!card && !fallbackCard && !nameAnchor) return { name: null, card: scope, found: false };
+  if (!card && !fallbackCard && !nameAnchor) {
+    return pikPakArticleHint(element) ?? { name: null, card: scope, found: false };
+  }
   if ((scope.querySelectorAll?.(".file-item, .file-card, [data-file-id]")?.length ?? 0) > 1) {
     return { name: null, card: scope, found: false };
   }
@@ -565,16 +599,23 @@ function pikPakNameHint(element: Element): { name: string | null; card: Element;
     ".name-box[title], [class*='name-box'][title], .name[title], [class*='file-name'][title], [class*='fileName'][title]",
   );
   const title = cleanFileName(titleNode?.getAttribute("title") ?? scope.getAttribute?.("title"));
-  if (title) return { name: title, card: scope, found: true };
   const nameNode = scope.querySelector?.(".header-info-box__name, .name-box, .name, .file-name, [class*='file-name'], [class*='fileName']");
   const nodeText = cleanFileName(nameNode?.textContent ?? (scope.matches?.(".name-box, .name") ? scope.textContent : ""));
+  const labels = scope.querySelectorAll?.(".header-info-box__name, .name-box, .name, .file-name") ?? [];
+  if (nameNode?.closest?.("[hidden], [aria-hidden='true'], [inert]")
+    || nameNode?.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false
+    || (title && nodeText && title !== nodeText)
+    || Array.from(labels).some(label => cleanFileName(label.textContent) !== nodeText)) {
+    return { name: null, card: scope, found: false };
+  }
+  if (title) return { name: title, card: scope, found: true };
   if (nodeText && nodeText.length <= 400) return { name: nodeText, card: scope, found: true };
   const imgAlt = cleanFileName(scope.querySelector?.("img[alt]")?.getAttribute("alt"));
   if (imgAlt && /\.[a-z0-9]{1,12}$/i.test(imgAlt)) return { name: imgAlt, card: scope, found: true };
-  const text = cleanFileName((scope.textContent ?? "").slice(0, 400));
+  const text = cleanFileName(scope.textContent);
   if (text && PIKPAK_FILE_NAME_PATTERN.test(text)) {
     const match = text.match(PIKPAK_FILE_NAME_CAPTURE);
-    if (!match || text.slice((match.index ?? 0) + match[0].length).match(PIKPAK_FILE_NAME_PATTERN)) {
+    if (!match || match[1] !== text) {
       return { name: null, card: scope, found: false };
     }
     return { name: cleanFileName(match[1]), card: scope, found: true };
@@ -592,6 +633,9 @@ export function resolveDropTargetAt(x: number, y: number, doc: Document = docume
   // PikPak 分享页：先于通用媒体/图片判断。封面图是 screenshot 缩略图、播放器可能只是
   // 预览流，都不能当作真实文件下载；只返回卡片级文件名提示，由面板用后端快照精确匹配。
   if (isPikPakShareDocument(doc)) {
+    if (element.closest?.("aside, [data-ad], [data-ad-slot], .advertisement, .sponsored")) {
+      return { kind: "none", reason: "no-target" };
+    }
     // 以指针命中的卡片或对话框为边界，不能穿透预览遮罩去找背景网格。
     const hint = pikPakNameHint(element);
     if (!hint.found) return { kind: "none", reason: "no-target" };
@@ -618,6 +662,7 @@ export function resolveDropTargetAt(x: number, y: number, doc: Document = docume
     // 瀑布流首图是文件类型图标，实际视频截图位于 .file-cover。
     const img = card.querySelector?.(".file-cover")?.querySelector("img") ?? card.querySelector?.("img");
     const thumbnailKey = pikPakThumbnailKey(img?.currentSrc || img?.getAttribute("src"));
+    if (!fileId && !label && !hint.name && !thumbnailKey) return { kind: "none", reason: "no-target" };
     return { kind: "pikpak", nameHint: label || hint.name, tag: card.localName, element: card,
       fileId, parentId, routeId, thumbnailKey };
   }

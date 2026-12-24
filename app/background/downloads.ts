@@ -268,17 +268,27 @@ export async function downloadCloudItems(
   let failed = 0;
   let firstError: string | undefined;
   let lastChannel: SendChannel | undefined;
+  const uncertain = () => ({
+    success: false, sent, failed, deliveryUncertain: true,
+    message: "当前任务送达状态未知，请核对 FluxDown 任务后再继续。",
+  });
   for (const { item, headers, cookies } of items) {
-    const result = await sendToFluxDown({
-      url: item.url,
-      filename: item.filename,
-      fileSize: typeof item.size === "number" && Number.isFinite(item.size) ? item.size : 0,
-      referrer: item.referrer || pageUrl,
-      storedCookies: cookies || undefined,
-      storedHeaders: Object.keys(headers).length > 0 ? headers : undefined,
-      pageHost: hostOf(pageUrl),
-      channel,
-    });
+    let result;
+    try {
+      result = await sendToFluxDown({
+        url: item.url,
+        filename: item.filename,
+        fileSize: typeof item.size === "number" && Number.isFinite(item.size) ? item.size : 0,
+        referrer: item.referrer || pageUrl,
+        storedCookies: cookies || undefined,
+        storedHeaders: Object.keys(headers).length > 0 ? headers : undefined,
+        pageHost: hostOf(pageUrl),
+        channel,
+      });
+    } catch {
+      return uncertain();
+    }
+    if (!result.success && result.message?.startsWith("native_delivery_uncertain_")) return uncertain();
     if (result.success) {
       sent += 1;
       lastChannel = result.channel ?? lastChannel;
