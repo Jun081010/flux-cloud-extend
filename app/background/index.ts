@@ -30,6 +30,7 @@ import { installMessages } from "./messages";
 import { installPageScripts } from "./page-scripts";
 import { notify } from "./notify";
 import { installPorts } from "./ports";
+import { installPikPakListing } from "./pikpak";
 import { installProbe } from "./probe";
 import { installRequestCache } from "./request-cache";
 import { installRulesStore, onEngineChanged } from "./rules-store";
@@ -95,6 +96,7 @@ export function startBackground(): void {
   // 页面脚本管理器：onUserScriptMessage / onInstalled 等监听器必须在顶层同步注册。
   installPageScripts();
   installPorts();
+  installPikPakListing();
   restoreBreakerState();
   // 拦截同步路径需要 SW 作用域登记表就绪，启动即恢复
   void loadServiceWorkerScopes();

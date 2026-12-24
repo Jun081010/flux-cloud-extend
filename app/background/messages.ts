@@ -480,6 +480,17 @@ const handlers: { [A in MessageAction]: Handler<A> } = {
     return { links };
   },
 
+  async openManager(req, sender) {
+    if (senderTabId(sender) === undefined || sender.frameId !== 0 ||
+      (req.pane !== "tasks" && req.pane !== "diagnostics")) return { ok: false };
+    // 在扩展页显示桌面端任务与诊断，避免把其他标签页的文件信息写入网页。
+    const url = browser.runtime.getURL("/sidepanel.html") + "#" + req.pane;
+    const existing = (await browser.tabs.query({ currentWindow: true })).find(tab => tab.url === url);
+    if (existing?.id !== undefined) await browser.tabs.update(existing.id, { active: true });
+    else await browser.tabs.create({ url });
+    return { ok: true };
+  },
+
   async openPanel(_req, sender) {
     const tabId = senderTabId(sender);
     if (tabId === undefined) return { ok: false };

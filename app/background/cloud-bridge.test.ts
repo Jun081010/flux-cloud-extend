@@ -53,7 +53,7 @@ const browserMock = {
       return `chrome-extension://test${path}`;
     },
     getManifest(): { version: string } {
-    return { version: "0.1.71" };
+    return { version: "0.1.72" };
     },
   },
   storage: {
@@ -252,7 +252,7 @@ describe("handleCloudInject", () => {
       buildId: string;
     };
     assert.equal(boot.channelId, "a".repeat(32));
-  assert.equal(boot.buildId, "0.1.71", "boot must carry the LinkSwift build id");
+  assert.equal(boot.buildId, "0.1.72", "boot must carry the LinkSwift build id");
     assert.deepEqual(boot.values, {
       setting_ui_theme: { color: "#123456" },
       setting_init: { code: "865746", license: "AGPL3", version: "1.1.4" },

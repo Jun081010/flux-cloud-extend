@@ -362,6 +362,7 @@ export interface MessageMap {
   clearResources: { req: { tabId?: number }; res: { ok: boolean } };
   collectLinks: { req: { tabId: number }; res: { links: ClassifiedLink[] } };
   openPanel: { req: Record<never, never>; res: { ok: boolean } };
+  openManager: { req: { pane: "tasks" | "diagnostics" }; res: { ok: boolean } };
   rulesTest: { req: RulesTestRequest; res: RulesTestResult };
   rulesSyncNow: { req: Record<never, never>; res: RuleSyncResult };
   getHostStatus: { req: Record<never, never>; res: HostStatus };
@@ -544,6 +545,18 @@ export interface PikPakPageResult {
   incompletePreview?: boolean;
   autoHandled?: boolean;
 }
+
+export const PIKPAK_LIST_PORT = "pikpak-directory";
+export interface PikPakDirectoryPage {
+  first: boolean;
+  folderId: string;
+  parentId: string;
+  path: string[];
+  items: CloudPageFile[];
+}
+export type PikPakListMessage =
+  | { type: "page"; page: PikPakDirectoryPage }
+  | { type: "end"; result: PikPakPageResult };
 
 export interface ProbeReply {
   sid: string;

@@ -14,6 +14,7 @@ export interface PikPakCredentials {
 export type PikPakFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface PikPakClientOptions {
+  signal?: AbortSignal;
   deviceId: string;
   fetch?: PikPakFetch;
   now?: () => number;
@@ -676,7 +677,12 @@ export class PikPakClient {
   constructor(options: PikPakClientOptions) {
     if (!validId(options.deviceId)) throw new PikPakError("PikPak 设备 ID 无效。");
     this.deviceValue = options.deviceId;
-    this.fetcher = options.fetch ?? ((input, init) => fetch(input, init));
+    const request: PikPakFetch = options.fetch ?? ((input, init) => fetch(input, init));
+    const signal = options.signal;
+    this.fetcher = signal ? (input, init) => {
+      signal.throwIfAborted();
+      return request(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+    } : request;
     this.now = options.now ?? (() => Date.now());
     this.sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
     this.credentialsProvider = options.credentialsProvider ?? (() => ({}));
@@ -700,6 +706,7 @@ export class PikPakClient {
       try {
         response = await this.fetcher(`${baseUrl}/v1/shield/captcha/init?client_id=${CLIENT_ID}`, {
           method: "POST",
+          signal: AbortSignal.timeout(15_000),
           headers: {
             "Accept": "application/json",
             "Content-Type": "application/json",
@@ -725,6 +732,7 @@ export class PikPakClient {
         if (response.status < 500) break;
       } catch (error) {
         networkError = error;
+        if (error instanceof DOMException && error.name === "TimeoutError") throw new PikPakError("PikPak 连接超时，请重试。");
         if (!isNetworkError(error)) throw error;
       }
     }
@@ -752,7 +760,10 @@ export class PikPakClient {
     let value: unknown;
     try {
       value = await response.json();
-    } catch {
+    } catch (error) {
+      if (error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        throw new PikPakError("PikPak 响应中断或超时，请重试。");
+      }
       throw new PikPakError(`PikPak 接口返回非 JSON（HTTP ${response.status}）。`, { status: response.status });
     }
     if (!isRecord(value)) {

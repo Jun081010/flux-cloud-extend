@@ -119,7 +119,13 @@ export function SidePanelApp(): JSX.Element {
   const view = useTabView(active?.id ?? null).value;
   const host = useHostStatus();
   const [showLow, setShowLow] = useShowLowConfidence();
-  const [pane, setPane] = useState<PaneKey>("resources");
+  const [pane, setPane] = useState<PaneKey>(() =>
+    location.hash === "#tasks" ? "tasks" : location.hash === "#diagnostics" ? "diagnostics" : "resources");
+  useEffect(() => {
+    if (location.hash === "#tasks" || location.hash === "#diagnostics") {
+      history.replaceState(null, "", "#" + pane);
+    }
+  }, [pane]);
   const [selection, setSelection] = useState<ListSelection>(EMPTY_SELECTION);
   const [siteOpen, setSiteOpen] = useState(false);
   const [sending, setSending] = useState(false);

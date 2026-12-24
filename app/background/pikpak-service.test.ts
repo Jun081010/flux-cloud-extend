@@ -59,6 +59,8 @@ function fixture() {
   let now = 1_000;
   const driveFiles: Array<{ id: string; name: string; kind: string; size?: number }> = [];
   const state = {
+    pageSize: 0,
+    failPage: 0,
     missingId: false,
     wrongRestore: false,
     sharedUrl: false,
@@ -100,8 +102,13 @@ function fixture() {
         async listFolder(input) {
           clientCalls.push({ method: "listFolder", input: { ...input } });
           if (state.brokenFolder && state.brokenFolder === input.parentId) throw Error("broken branch");
+          const entries = shareFiles.filter((entry) => (entry.parentId ?? "") === (input.parentId ?? ""));
+          const start = Number(input.pageToken || 0);
+          if (state.failPage && start === state.failPage) throw Error("later page unavailable");
+          const end = start + (state.pageSize || entries.length);
           return {
-            files: shareFiles.filter((entry) => (entry.parentId ?? "") === (input.parentId ?? "")),
+            files: entries.slice(start, end),
+            next_page_token: end < entries.length ? String(end) : "",
           };
         },
         async getShareFileInfo(input) {
@@ -791,4 +798,69 @@ test("单个同名同大小新增文件缺少摘要时也不能移动或下载",
   assert.match(result.error, /映射/);
   assert.equal(f.clientCalls.some((call) => call.method === "moveFiles"), false);
   assert.equal(f.downloads.length, 0);
+});
+
+function listingFixture() {
+  const f = fixture();
+  f.state.pageSize = 100;
+  f.shareFiles = Array.from({length: 205}, (_, i) => ({
+    id: "film" + i, name: i + ".mp4", size: 9_000_000_000 + i, kind: "drive#file",
+  }));
+  const controller = new AbortController();
+  const pages: string[][] = [];
+  const listing = {
+    signal: controller.signal,
+    publish(page: { items: {id: string}[] }) { pages.push(page.items.map(item => item.id)); },
+  };
+  return { f, pages, controller, listing };
+}
+
+test("目录按页显示，首批在第二次请求前到达，不重复传送整棵树", async () => {
+  const { f, pages, listing } = listingFixture();
+  const calls: number[] = [];
+  const result = await f.service.handle({ op: "list" }, { ...context, listing: {
+    ...listing, publish(page) {
+      calls.push(f.clientCalls.filter(c => c.method === "listFolder").length);
+      listing.publish(page);
+      assert.equal(page.items[0].size, 9_000_000_000 + 100 * (calls.length - 1));
+      assert.equal(page.first, calls.length === 1);
+    },
+  } });
+  assert.deepEqual(calls, [1, 2, 3]);
+  assert.deepEqual(pages.map(p => p.length), [100, 100, 5]);
+  assert.equal(result.ok, true);
+  assert.equal(result.items, undefined);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("后续分页错误保留首屏，不能把不完整目录标记成功", async () => {
+  const { f, pages, listing } = listingFixture();
+  f.state.failPage = 100;
+  const result = await f.service.handle({ op: "list" }, { ...context, listing });
+  assert.equal(result.ok, false);
+  assert.equal(pages[0]?.length, 100);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("停止浏览后不会继续获取其他页面", async () => {
+  const { f, controller, listing } = listingFixture();
+  const result = await f.service.handle({ op: "list" }, { ...context, listing: {
+    ...listing, publish() { controller.abort(); },
+  } });
+  assert.equal(f.clientCalls.filter(c => c.method === "listFolder").length, 1);
+  assert.equal(result.ok, false);
+});
+
+test("只发布指定目录，不传送上层文件和未验证的重复条目", async () => {
+  const { f, pages, listing } = listingFixture();
+  f.state.pageSize = 1;
+  f.shareFiles = [
+    { id: "folder", name: "目录", kind: "drive#folder" },
+    { id: "root", name: "root.jpg", kind: "drive#file" },
+    { id: "x", name: "a.mp4", parentId: "folder", kind: "drive#file" },
+    { id: "x", name: "b.mp4", parentId: "folder", kind: "drive#file" },
+  ];
+  const result = await f.service.handle({ op: "list", folderId: "folder" }, { ...context, listing });
+  assert.deepEqual(pages, [["x"]]);
+  assert.equal(result.ok, false);
 });

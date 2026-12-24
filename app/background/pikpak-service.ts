@@ -3,6 +3,7 @@ import type {
   CloudDownloadTaskResult,
   CloudPageFile,
   PikPakConsent,
+  PikPakDirectoryPage,
   PikPakPageRequest,
   PikPakPageResult,
 } from "./protocol";
@@ -89,6 +90,8 @@ interface ShareContext {
 export interface PikPakRequestContext {
   pageUrl: string;
   tabId: number;
+  /** 仅用于面板浏览。下载和快照始终要求一次完整的归属核对。 */
+  listing?: { signal: AbortSignal; publish(page: PikPakDirectoryPage): void };
 }
 
 export interface PikPakIntegrityResult {
@@ -99,7 +102,7 @@ export interface PikPakIntegrityResult {
 }
 
 export interface PikPakServiceDeps {
-  createClient(credentials?: PikPakCredentials): PikPakClientLike;
+  createClient(credentials?: PikPakCredentials, signal?: AbortSignal): PikPakClientLike;
   readCredentials(tabId: number): Promise<PikPakCredentials>;
   getConsent(): Promise<PikPakConsent>;
   setConsent(consent: PikPakConsent): Promise<void>;
@@ -123,6 +126,13 @@ class PikPakServiceError extends Error {
 
 function validId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\s/\\]/.test(value);
+}
+
+function directoryItem(entry: PikPakEntry, parentId: string): CloudPageFile {
+  return {
+    id: entry.id, parentId, thumbnailKey: entry.thumbnailKey,
+    name: entry.name, size: entry.size ?? 0, isDir: isPikPakFolder(entry),
+  };
 }
 
 function validFolderId(value: unknown): value is string {
@@ -300,7 +310,9 @@ export class PikPakDownloadService {
   ): Promise<PikPakPageResult> {
     if (!validFolderId(requestedFolderId)) return { ok: false, error: "PikPak 目录 ID 无效。" };
     const share = await this.withShareContext(parsed, context, async (shareContext) => {
-      const tree = await this.getTree(shareContext, { directory: requestedFolderId ?? parsed.fileId ?? "", recursive: false });
+      const tree = await this.getTree(shareContext, {
+        directory: requestedFolderId ?? parsed.fileId ?? "", recursive: false, listing: context.listing,
+      });
       const initialFile = requestedFolderId === undefined && parsed.fileId
         ? tree.files.find((entry) => entry.id === parsed.fileId)
         : undefined;
@@ -321,16 +333,14 @@ export class PikPakDownloadService {
         ...tree.folders.filter((entry) => entry.parentId === folderId),
         ...tree.files.filter((entry) => entry.parentId === folderId),
       ];
-      const items: CloudPageFile[] = children.map((entry) => ({
-        id: entry.id,
-        parentId: entry.parentId,
-        thumbnailKey: entry.thumbnailKey,
-        name: entry.name,
-        size: typeof entry.size === "number" ? entry.size : 0,
-        isDir: isPikPakFolder(entry),
-      }));
+      const items = children.map(entry => directoryItem(entry, folderId));
       const path = folder ? [...folder.ancestorNames, folder.name] : [];
       const parentId = folder ? (folder.ancestorIds[folder.ancestorIds.length - 1] ?? "") : "";
+      if (context.listing) {
+        // 链接若直接指向文件，完整核对后才能确定应显示它的父目录。
+        if (initialFile) context.listing.publish({ first: true, items, path, parentId, folderId });
+        return { ok: true, folderId };
+      }
       return {
         ok: true,
         items,
@@ -340,6 +350,7 @@ export class PikPakDownloadService {
         canUp: folderId !== "",
       } satisfies PikPakPageResult;
     });
+    if (context.listing) return share;
     const consent = normalizeConsent(await this.deps.getConsent());
     return { ...share, consent };
   }
@@ -920,7 +931,8 @@ export class PikPakDownloadService {
 
   private async getTree(
     share: ShareContext,
-    { directory, selected, recursive, fileId, scopeId }: {
+    { directory, selected, recursive, fileId, scopeId, listing }: {
+      listing?: PikPakRequestContext["listing"];
       directory?: string;
       selected?: ReadonlySet<string>;
       recursive?: boolean;
@@ -951,7 +963,9 @@ export class PikPakDownloadService {
       const seenTokens = new Set<string>();
       const folders: ShareTreeFolder[] = [];
       const inScope = directory !== undefined && (directory === parentId || ancestorIds.includes(directory));
+      const stream = listing && directory === parentId;
       for (let page = 0; page < MAX_PAGES; page += 1) {
+        listing?.signal.throwIfAborted();
         let result: PikPakFolderPage;
         try {
           result = await share.client.listFolder({
@@ -966,6 +980,7 @@ export class PikPakDownloadService {
           deferredError ??= error;
           return;
         }
+        listing?.signal.throwIfAborted();
         for (const entry of result.files) {
           totalEntries += 1;
           if (totalEntries > MAX_TREE_ENTRIES) {
@@ -978,6 +993,7 @@ export class PikPakDownloadService {
             throw new PikPakServiceError("PikPak 返回了其他目录中的项目，请刷新后重试。");
           }
           entryIds.add(entry.id);
+          if (stream) continue;
           const relativePath = joinPath(basePath, entry.name);
           if (isPikPakFolder(entry)) {
             const folder: ShareTreeFolder = {
@@ -999,6 +1015,14 @@ export class PikPakDownloadService {
             });
           }
         }
+        if (stream && listing) {
+          listing.publish({
+            first: page === 0, folderId: parentId, parentId: ancestorIds.at(-2) ?? "",
+            path: ancestorNames, items: result.files.map(entry => directoryItem(entry, parentId)),
+          });
+        }
+        // 只读浏览已经找到目标目录时无需等上层剩余分页。下载和快照不走此分支。
+        if (listing && !stream && directory && folders.some(folder => folder.id === directory)) break;
         pageToken = result.next_page_token ?? "";
         if (!pageToken) break;
         if (seenTokens.has(pageToken)) throw new PikPakServiceError("PikPak 分享目录分页出现循环。");
@@ -1066,13 +1090,13 @@ export class PikPakDownloadService {
     credentials: PikPakCredentials | undefined,
     context: PikPakRequestContext,
   ): Promise<ShareContext> {
-    const client = this.deps.createClient(credentials);
+    context.listing?.signal.throwIfAborted();
+    const client = this.deps.createClient(credentials, context.listing?.signal);
     const info = await client.getShareInfo({
       shareId: parsed.shareId,
       passCode: parsed.passCode,
     });
     const { token } = normalizedShareInfo(info);
-    void context;
     return {
       client,
       shareId: parsed.shareId,

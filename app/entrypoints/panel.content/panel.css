@@ -20,6 +20,10 @@
   -webkit-user-select: none;
 }
 
+.fd-cloud-search input {
+  user-select: text;
+  -webkit-user-select: text;
+}
 .fluxdown-dot {
   position: fixed;
   z-index: 2147483647;
@@ -161,7 +165,8 @@
 
 /* 窄屏（手机竖屏）：面板贴视口两侧各留 8px，取代固定的 52px 偏移；
  * 内联 style 带 left/right: 52px，需 !important 覆盖。圆点展开时沉到面板下方，避免盖住头部按钮。 */
-@media (max-width: 460px) {
+.fluxdown-panel.cloud-mode { width: min(446px, calc(100vw - 16px)); }
+@media (max-width: 510px) {
   .fluxdown-panel,
   .fluxdown-panel.left,
   .fluxdown-panel.right {
@@ -273,6 +278,8 @@
 .fd-cloud-browser-actions {
   display: flex;
   gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .fd-cloud-browser-actions button,
 .fd-cloud-error button {
@@ -282,7 +289,7 @@
   background: var(--fd-surface);
   color: var(--fd-text-secondary);
   font: inherit;
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 .fd-cloud-browser-actions button:hover,
@@ -290,8 +297,7 @@
   border-color: var(--fd-accent);
   color: var(--fd-accent);
 }
-.fd-cloud-browser-actions button:disabled,
-.fd-cloud-row-action:disabled {
+.fd-cloud-browser-actions button:disabled {
   opacity: 0.5;
   cursor: default;
 }
@@ -299,47 +305,10 @@
   padding: 5px 8px;
   border-bottom: 1px solid var(--fd-border);
   color: var(--fd-text-secondary);
-  font-size: 10px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.fd-cloud-select {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--fd-border);
-}
-.fd-cloud-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--fd-text-secondary);
-  font-size: 10px;
-}
-.fd-cloud-check-input {
-  flex-shrink: 0;
-  margin: 0;
-}
-.fd-cloud-select button {
-  padding: 3px 7px;
-  border: 1px solid var(--fd-border);
-  border-radius: 5px;
-  background: var(--fd-surface);
-  color: var(--fd-text-secondary);
-  font: inherit;
-  font-size: 10px;
-  cursor: pointer;
-}
-.fd-cloud-select button:hover:not(:disabled) {
-  border-color: var(--fd-accent);
-  color: var(--fd-accent);
-}
-.fd-cloud-select button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 .fd-pikpak-info {
   background: color-mix(in srgb, var(--fd-accent) 10%, transparent);
@@ -355,7 +324,7 @@
   background: var(--fd-surface);
   color: var(--fd-accent);
   font: inherit;
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 .fd-cloud-status {
@@ -376,68 +345,43 @@
   color: var(--fd-danger);
   border-color: color-mix(in srgb, var(--fd-danger) 45%, transparent);
 }
-.fd-cloud-list {
-  max-height: 220px;
-  overflow-y: auto;
-}
-.fd-cloud-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--fd-border);
-}
-.fd-cloud-row:last-child {
-  border-bottom: none;
-}
-.fd-cloud-row:hover {
-  background: var(--fd-hover);
-}
-.fd-cloud-kind {
-  flex-shrink: 0;
-  width: 30px;
-  padding: 1px 0;
-  border-radius: 4px;
-  text-align: center;
-  font-size: 8px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-.fd-cloud-kind.dir {
+
+.fd-cloud-progress {
   color: var(--fd-accent);
   background: var(--fd-accent-muted);
+  justify-content: space-between;
 }
-.fd-cloud-kind.file {
-  color: var(--fd-text-secondary);
-  background: var(--fd-hover);
-}
-.fd-cloud-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 11px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.fd-cloud-meta {
-  flex-shrink: 0;
-  color: var(--fd-text-secondary);
-  font-size: 9px;
-  white-space: nowrap;
-}
-.fd-cloud-row-action {
-  flex-shrink: 0;
-  padding: 3px 7px;
-  border: 1px solid var(--fd-accent);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--fd-accent);
+.fd-cloud-progress button {
   font: inherit;
-  font-size: 10px;
+  color: inherit;
+  background: var(--fd-surface);
+  border: 1px solid var(--fd-border);
+  padding: 4px 10px;
+  border-radius: 6px;
   cursor: pointer;
 }
-.fd-cloud-row-action:hover {
-  background: var(--fd-accent);
-  color: #fff;
+.fd-cloud-progress span, .fd-cloud-error span { flex: 1; min-width: 120px; }
+.fd-cloud-status, .fd-cloud-path { font-size: 12px; overflow-wrap: anywhere; }
+.fd-cloud-browser-title { font-size: 13px; }
+.fd-cloud-browser-head { padding: 8px 10px; }
+.fd-cloud-browser-actions button, .fd-cloud-error button { padding: 4px 10px; }
+.fd-cloud-browser-title { white-space: nowrap; }
+.fd-cloud-browser-actions .fd-link-connected { color: var(--fd-accent); }
+.fd-cloud-browser-actions .fd-link-disconnected { color: var(--fd-danger); }
+.fd-drag-caption {
+  position: fixed;
+  z-index: 2147483647;
+  pointer-events: none;
+  width: min(268px, calc(100vw - 16px));
+  padding: 9px 12px;
+  border: 1px solid var(--fd-border);
+  border-left: 4px solid var(--fd-accent);
+  border-radius: 10px;
+  color: var(--fd-text);
+  background: var(--fd-surface);
+  box-shadow: 0 5px 20px rgb(0 0 0 / 18%);
+  font-size: 13px;
 }
+.fd-drag-caption.matched { border-left-color: #16a34a; }
+.fd-drag-caption strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fd-drag-caption span { font-size: 12px; color: var(--fd-text-secondary); }

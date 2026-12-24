@@ -6,6 +6,32 @@ import {
 } from "./pikpak-core";
 import { downloadCloudItems } from "./downloads";
 import { browser } from "wxt/browser";
+import { PIKPAK_LIST_PORT, type PikPakListMessage } from "./protocol";
+
+/** 每次浏览单独建连接，关闭面板或切换目录时取消尚未完成的网络请求。 */
+export function installPikPakListing(): void {
+  browser.runtime.onConnect.addListener(port => {
+    if (port.name !== PIKPAK_LIST_PORT || !port.sender) return;
+    const sender = port.sender;
+    const controller = new AbortController();
+    port.onDisconnect.addListener(() => controller.abort());
+    const send = (message: PikPakListMessage) => {
+      if (controller.signal.aborted) return;
+      try { port.postMessage(message); } catch { controller.abort(); }
+    };
+    let started = false;
+    port.onMessage.addListener(request => {
+      if (started || controller.signal.aborted) return;
+      started = true;
+      // 此端口只允许浏览，不接收下载、登录授权或转存操作。
+      void handlePikPakPageCore({ op: "list", folderId: request?.folderId }, sender, {
+        signal: controller.signal,
+        publish: page => send({ type: "page", page }),
+      }).then(result => send({ type: "end", result }), () =>
+        send({ type: "end", result: { ok: false, error: "PikPak 目录读取中断，请重试。" } }));
+    });
+  });
+}
 
 setPikPakAdapterDeps({
   async getStorage(keys) {

@@ -136,10 +136,12 @@ export function setPikPakAdapterDownload(
 
 export function pikPakCreateClient(
   credentials: PikPakCredentials | undefined,
+  signal?: AbortSignal,
 ): import("@/utils/pikpak").PikPakClient {
   const captured = credentials ? { ...credentials } : undefined;
   const clientPromise = readDeviceId().then((deviceId) => import("@/utils/pikpak").then(({ PikPakClient }) => new PikPakClient({
     deviceId,
+    signal,
     credentialsProvider: () => captured ?? {},
   })));
   const lazyClient = {} as import("@/utils/pikpak").PikPakClient;
@@ -202,12 +204,14 @@ export function getService(): PikPakDownloadService {
 export async function handlePikPakPageCore(
   request: unknown,
   sender: Sender,
+  listing?: PikPakRequestContext["listing"],
 ): Promise<PikPakPageResult> {
   const page = senderPikPakPage(sender);
   if (!page.ok) return { ok: false, error: page.error };
   return getService().handle(request as PikPakPageRequest, {
     tabId: page.tabId,
     pageUrl: page.pageUrl,
+    listing,
   });
 }
 

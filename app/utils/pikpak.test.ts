@@ -569,3 +569,21 @@ test("目录类型或分页令牌异常时不返回不完整列表", async () =>
     await expect(client.listFolder({ shareId: "s", passCodeToken: "" })).rejects.toThrow(/分页/);
   }
 });
+
+test("停止浏览会取消当前目录网络请求，且不会再发起备用请求", async () => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const client = new PikPakClient({
+    deviceId: "1".repeat(32),
+    signal: controller.signal,
+    fetch: async (url, init) => {
+      calls.push(new URL(url).pathname);
+      if (url.includes("captcha/init")) return jsonResponse({ captcha_token: "test" });
+      controller.abort();
+      init!.signal!.throwIfAborted();
+      throw new Error("未收到取消");
+    },
+  });
+  await expect(client.listFolder({ shareId: "share", passCodeToken: "" })).rejects.toThrow();
+  expect(calls).toEqual(["/v1/shield/captcha/init", "/drive/v1/share/detail"]);
+});
