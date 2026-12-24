@@ -1,6 +1,6 @@
 # 项目状态（FluxDown 云盘下载拦截扩展）
 
-最后更新：2026-12-23 · 已发布版本 **0.1.70** · 仓库 https://github.com/Jun081010/flux-cloud-extend
+最后更新：2026-12-24 · 已发布版本 **0.1.71** · 仓库 https://github.com/Jun081010/flux-cloud-extend
 
 这份文件是交接用的「现在到哪了」：已完成的能力、已知缺陷、架构关键点、取证方式、待办。
 设计与契约细节见 `PROJECT.md`，使用者文档见 `README.md`。
@@ -9,11 +9,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 发布版本 | 已将 `c5ee8ad`（0.1.70）推送到 `main`。[v0.1.70 · PikPak 多视频封面下载修复](https://github.com/Jun081010/flux-cloud-extend/releases/latest) 沿用标签 `v0.1.51`。当前共 34 个附件，包含本版 [安装包](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.70.zip) 和 [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.70.zip.sha256)。 |
-| 分享包 SHA256 | `FluxDown-Cloud-Extension-0.1.70.zip` · `d646d0cb5025ba83abbab517c167f58584970ff0a9623796b54ab8ba72118583` |
-| 扩展版本 | 0.1.70，包版本、LinkSwift 构建标识、Edge 与 Chrome 两份 manifest 一致。 |
-| 自动验证 | `c5ee8ad` 的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51346224239) 与 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51346223964) 均通过。GitHub 回读的 ZIP（62,793,325 字节）与校验文件（103 字节）的大小、SHA256 均与本地一致。 |
-| 本地验证 | Windows，Node 26.13.0，Bun 1.4.5。Bun 936 通过、1 跳过（缺引擎共享夹具），Node 79 通过（含 PikPak 服务 31 项）。拖拽专项 43 项、类型检查、LinkSwift、百度页面桥通过。 |
+| 发布版本 | 已将 `48fe0da`（0.1.71）推送到 `main`。[v0.1.71 · PikPak 原件校验与多视频选择](https://github.com/Jun081010/flux-cloud-extend/releases/latest) 沿用标签 `v0.1.51`。当前共 36 个附件，包含本版 [安装包](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.71.zip) 和 [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.71.zip.sha256)。 |
+| 分享包 SHA256 | `FluxDown-Cloud-Extension-0.1.71.zip` · `bc2f1a292171bed4bd056031bb091cdd87536e6fe360bba982d80ce61851f701` |
+| 扩展版本 | 0.1.71，包版本、LinkSwift 构建标识、Edge 与 Chrome 两份 manifest 一致。 |
+| 自动验证 | `48fe0da` 的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51477760874) 与 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51477760878) 均通过。GitHub 回读的 ZIP（62,797,051 字节）与校验文件（103 字节）的大小、SHA256 均与本地一致。 |
+| 本地验证 | Windows，Node 26.13.0，Bun 1.4.5。Bun 948 通过、1 跳过（缺引擎共享夹具），Node 90 通过（含 PikPak 服务 40 项）。拖拽专项 49 项、类型检查、LinkSwift、百度页面桥通过。 |
+| 浏览器验证 | 真实单视频分享通过目录、拖拽和原件范围探测。独立受控盲测 25 次拖放、47 项对抗性检查均通过。另用 PikPak 网页前端、模拟接口及测试接收端完成 14 次拖放，3 个本地样本哈希一致，均保留 H.264 视频及 AAC 音轨。 |
 | 构建 | Edge、Chrome 构建成功，ZIP 内两套扩展各 45 个文件均与本地构建逐一比对。 |
 | 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
 
@@ -58,6 +59,7 @@
 | 0.1.68 | 12-19 | PikPak 拖拽与全目录快照修复：`pikPakNameHint` 优先向上找真正的 `.file-item` 卡片（高亮框框整张卡片），从 `.name-box[title]` / `.name` / `img[alt]` / 卡片文本依次取名，并支持指针直接在文件名/标题条上的预览态；只在找不到卡片时退到 `[data-file-event]`；`pikpak-service.ts` 新增只读 `snapshot` 操作返回整个分享树（含嵌套目录）的所有文件与文件夹；`handlePikPakSnapshotCore` 改调 `snapshot`；`PanelApp.tsx` 快照失败时按 `needsLogin` / `needsConsent` / `incompletePreview` 打开面板并显示对应提示，匹配条目后按 `ids` 直接下载（不再传 `folderId`）；无文件名线索时仅「整个分享只有一个文件」才直接下；并发请求给出「请稍候」提示 |
 | 0.1.69 | 12-23 | PikPak 浮动面板仅显示分享目录，根目录首屏按层分页。拖拽使用松手坐标、目录上下文、文件 ID、封面标识和完整名称，歧义时打开面板。补充无效选择、预览地址、详情不一致、分页异常、分批拒收及自动授权续跑保护。无转存映射时仅允许按唯一内容摘要、大小和名称读取新增文件，禁止移动推断出的文件。 |
 | 0.1.70 | 12-23 | PikPak 网格、列表和瀑布流读取行 ID，区分同名同封面视频。过滤通用下载入口中的缩略图，按 ID 查找单文件时跳过无关目录。面板标题显示运行版本。 |
+| 0.1.71 | 12-24 | PikPak 补充无 ID 卡片定位，拦截推荐图和冲突标题。提交前重新核对目录、文件身份、转存映射和视频响应。下载桥送达状态不明时停止后续批次。 |
 
 ## 三、已完成能力
 
@@ -141,7 +143,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 | 9 | X 首页报 `port disconnected`、时间线里未打开帖子的视频 / 高清图片 / 文件发现不到、嗅探到一定数量后不再更新 | 0.1.63 把 X 专用时间线 / 内联 JSON 提取接入 fetch/XHR 嗅探与页面脚本扫描；X 图片统一升级到 `name=orig`；跳过 `.m4s` 与 X 初始化段；DOM 与 API / 内联 / Performance 使用独立配额，触顶不再断开 MutationObserver；`ping` 断连后换新连接重试一次 | 需重载扩展并刷新 X 页面后复测；若仍报错，先看诊断页的连接事件与扩展错误日志 |
 | 10 | 下载请求可能已送达 FluxDown 但未收到确认时，自动回退导致重复下载；界面直接显示 `port disconnected` 等底层英文错误 | 0.1.63 将 `port disconnected` / `timeout` / `app_not_running` 归类为「送达不确定」，只通知用户，不自动重发、不改投远程、不回退浏览器；0.1.64 在面板 `normalizeUserFacingError` 与全局 `showToast` 两层把这类底层错误统一翻成可操作中文 | 看到该提示时先到 FluxDown 任务列表确认是否已有任务，再决定是否手动重试 |
 | 11 | 小球拖到 X 视频缩略图 / 预览图 / 多视频卡片时，无法直接下载或嗅探（只能下载静帧或提示无效落点） | 0.1.66：`<button>` 点击层不再屏蔽缩略图命中；支持 `<img>`、CSS `background-image`、`video[poster]` 与卡片内唯一 `<video>`；卡片内文件直链优先；图片落点先按 `mediaId`/URL 匹配视频候选并走 `downloadCandidate` 保留音频轨；`allowFallback=false` 且 X 封面 mediaId 不匹配时不误下其它视频 | 重载当前扩展并刷新 X 页面后，用 `Shift + 拖动` 拉内核小球拖到视频封面：应发送完整视频（含音频）而非静帧；多视频网格拖 A 卡片只能下 A |
-| 12 | PikPak 未播放时选择原件 | 0.1.70 通过真实单视频分享页和带本地样本的三种布局测试。 | 真实多视频分享、转存、桌面端接收、整文件字节数和音轨仍待验证。 |
+| 12 | PikPak 未播放时选择原件 | 0.1.71 通过真实单视频分享页的原件探测、带本地样本的三种布局测试及独立盲测。 | 真实多视频分享、转存、桌面端接收、整文件字节数和音轨仍待验证。 |
 
 ### 6.2 设计边界（不计划绕过）
 
