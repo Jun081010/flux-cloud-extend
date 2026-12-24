@@ -2,19 +2,19 @@
 
 将 Edge 或 Chrome 的下载任务交给 FluxDown 桌面端。你可以点击网页上的悬浮球查看资源，也可以按住 Shift 拖到指定文件，直接发起下载。
 
-## v0.1.71 · PikPak 原件校验与多视频选择
+## v0.1.72 · PikPak 大目录渐进加载与文件筛选
 
-**[下载 Windows 安装包 · 0.1.71 · 59.9 MiB](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.71.zip)**  ·  [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.71.zip.sha256)  ·  [发布说明](https://github.com/Jun081010/flux-cloud-extend/releases/latest)
+**[下载 Windows 安装包 · 0.1.72 · 59.9 MiB](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.72.zip)**  ·  [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.72.zip.sha256)  ·  [发布说明](https://github.com/Jun081010/flux-cloud-extend/releases/latest)
 
 适用于 Windows 10 / 11，支持 Edge 和 Chrome。请先安装并启动 [FluxDown 桌面端](https://github.com/zerx-lab/FluxDown)。扩展安装包包含下载桥和 FFmpeg，桌面端需单独安装。
 
-> **看到 `v0.1.51` 是正常的。** 发布页沿用这个标签，当前安装包是 `FluxDown-Cloud-Extension-0.1.71.zip`。页面底部的 `Source code` 对应旧标签。开发者可查看 [0.1.71 对应源码](https://github.com/Jun081010/flux-cloud-extend/tree/48fe0daef35b7beb7d2efb1d23afcc96be59f161)。
+> **看到 `v0.1.51` 是正常的。** 发布页沿用这个标签，当前安装包是 `FluxDown-Cloud-Extension-0.1.72.zip`。页面底部的 `Source code` 对应旧标签。开发者可查看 [0.1.72 对应源码](https://github.com/Jun081010/flux-cloud-extend/tree/23a2d31dbacf1cf8586fa96defa3e0435f068b6c)。
 
 ## 安装与更新
 
 1. 下载上方 ZIP，全部解压，双击根目录的 **`一键安装.cmd`**。更新已有安装也用这一步。
 2. 首次安装后若看不到扩展，完全退出浏览器，再用桌面上的 `FluxDown Cloud (Edge)` 或 `FluxDown Cloud (Chrome)` 快捷方式启动。更新时，在 `edge://extensions/` 或 `chrome://extensions/` 中重新加载扩展，然后刷新已打开的分享页。
-3. 确认扩展管理页显示 **0.1.71**，再点击工具栏中的 FluxDown 图标，检查是否显示「已连接」。
+3. 确认扩展管理页显示 **0.1.72**，再点击工具栏中的 FluxDown 图标，检查是否显示「已连接」。
 
 [安装、校验与卸载](scripts/setup_for_friend.md) · [连接诊断](#诊断与日志) · [兼容网盘](#兼容网盘) · [项目进度与已知限制](STATUS.md)
 
@@ -22,9 +22,15 @@
 
 在 `mypikpak.com/s/…` 或 `mypikpak.net/s/…` 打开分享后，点击悬浮球即可查看网盘目录，无须先播放视频。这里的浮动面板只显示分享条目，封面和网页静态资源不会混入列表。进入子目录后可勾选文件和文件夹，再选择是否递归下载。
 
-先确认面板标题显示 **FluxDown 0.1.71**。若版本不符，请重新加载扩展并刷新分享页，检查有无同时启用的旧副本。
+先确认面板标题显示 **FluxDown 0.1.72**。若版本不符，请重新加载扩展并刷新分享页，检查有无同时启用的旧副本。
 
-按住 Shift 从悬浮球拖到目标视频封面，看到卡片高亮后松手。若有提示条挡住卡片，请先滚动页面。网格、列表和瀑布流均按目标行的文件 ID 核对原件。缺少封面或遇到同名视频时，扩展仍可按 ID 定位。若无法唯一匹配，请在面板中勾选原文件。
+**大目录分批显示。** 首批到达后即可搜索、按类型筛选、按名称自然排序或按大小排序。面板每屏最多显示 50 项，Shift 可在本页连续勾选。筛选会移除已隐藏的勾选项，提交前请核对数量和已知大小。
+
+读取过程中可点击「停止」。后续请求超时会保留已读文件，点击「重试」从当前目录第一页重新读取。整目录下载仅在读取完整并清除筛选和勾选后可用，点击后还需确认。下载前仍会重新核对文件归属，大目录的校验可能需要等待。
+
+点击「检测连接」检查 FluxDown，未连接时可打开「诊断」。点击「下载任务」会在独立的扩展页显示桌面任务。
+
+按住 Shift 从悬浮球拖到目标视频封面，看到高亮和文件提示后松手。若有提示条挡住卡片，请先滚动页面。网格、列表和瀑布流均按目标行的文件 ID 核对原件。缺少封面或遇到同名视频时，扩展仍可按 ID 定位。若无法唯一匹配，请在面板中勾选原文件。
 
 如果卡片缺少 ID，扩展会用完整文件名、目录及可用的封面信息核对。标题与可见文件名冲突、无法唯一定位或命中无关推荐图时，扩展会停止。此时请在面板中勾选目标。
 
@@ -32,7 +38,7 @@
 
 若提示任务送达状态未知，扩展会停止发送后续任务。请先在 FluxDown 中核对已收到的文件，避免重复提交。
 
-**验证进度**　独立受控 Edge 盲测 25 次拖放全部符合预期，47 项对抗性检查通过。在 Edge 中用 PikPak 前端渲染三段本地测试视频，三种布局共 14 次拖放均选对文件，取回的样本与原件哈希一致且均有音轨。真实单视频分享已验证目录、拖拽及原件范围探测。多视频测试使用模拟接口，最终提交使用测试接收端。真实多视频分享、FluxDown 整文件下载及登录转存仍待验证。
+**验证进度**　隔离 Edge 使用本地模拟接口通过 51 项检查。1,201 项目录分 13 批读取，25 页核对无遗漏、重复或乱序。已在真实单视频分享验证目录、拖放和范围探测，最终交付使用测试接收端。真实大目录、登录转存及 FluxDown 整文件下载仍待实测。
 
 ## 开发与分发
 
@@ -243,7 +249,7 @@ bun run build:edge
 bun run build
 ```
 
-0.1.71 发布提交的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51477760874) 和 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51477760878) 均已通过。
+0.1.72 发布提交的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51485533249) 和 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51485533164) 均已通过。
 
 `bun run test:all` 依次运行下面两批测试。
 
