@@ -66,12 +66,15 @@ function fixture() {
     sharedUrl: false,
     detailHash: undefined as string | undefined,
     detailName: undefined as string | undefined,
+    badReceipt: false,
+    partialBatch: 0,
     throwBatch: 0,
     brokenFolder: "",
     checkedNames: [] as (string | undefined)[],
     detailSize: undefined as number | undefined,
     duplicateRestore: false,
     mismatch: false,
+    replaceAfterRead: false,
     rejectBatch: 0,
     failIntegrity: false,
     integrityNetworkError: false,
@@ -102,6 +105,12 @@ function fixture() {
         async listFolder(input) {
           clientCalls.push({ method: "listFolder", input: { ...input } });
           if (state.brokenFolder && state.brokenFolder === input.parentId) throw Error("broken branch");
+          if (state.replaceAfterRead && clientCalls.filter(c => c.method === "listFolder").length > 1) {
+            shareFiles = [
+              { id: "root-file", name: "same.bin", kind: "drive#folder", size: 0 },
+              { id: "other", name: "other.bin", kind: "drive#file", size: 10, parentId: "root-file" },
+            ];
+          }
           const entries = shareFiles.filter((entry) => (entry.parentId ?? "") === (input.parentId ?? ""));
           const start = Number(input.pageToken || 0);
           if (state.failPage && start === state.failPage) throw Error("later page unavailable");
@@ -192,6 +201,9 @@ function fixture() {
     async download(items, requestContext) {
       if (state.throwBatch === downloads.length + 1) throw Error("interrupted");
       downloads.push({ items, ...requestContext });
+      if (state.badReceipt) return { success: true, sent: items.length, failed: 0, rejected: [0] };
+      if (state.partialBatch === downloads.length) return { success: false, sent: 8, failed: 2,
+        rejected: [1, 7], deliveryUncertain: true, uncertainCount: 1 };
       if (state.rejectBatch === downloads.length) return { success: false, sent: 0, failed: 0 };
       return { success: true, sent: items.length, failed: 0 };
     },
@@ -260,6 +272,107 @@ function fixture() {
     },
   };
 }
+
+
+test("带 ID 的拖放只读取一次完整目标层，不依赖先前的面板", async () => {
+  const { f } = listingFixture();
+  const res = await f.service.handle({ op: "download", drop: {fileId: "film0", nameHint: "0.mp4"} }, context);
+  assert.equal(res.sent, 1);
+  assert.equal(f.clientCalls.filter(call => call.method === "listFolder").length, 3);
+  assert.equal(f.downloads[0].items[0].filename, "0.mp4");
+});
+
+test("拖放名称冲突、后续分页异常都不得发出任务", async () => {
+  for (const error of [false,true]) {
+    const { f } = listingFixture();
+    if (error) f.state.failPage = 100;
+    const res = await f.service.handle({ op: "download", drop: {fileId: "film0", nameHint: error ? "0.mp4" : "1.mp4"} }, context);
+    assert.equal(res.ok, false);
+    assert.equal(f.downloads.length, 0);
+  }
+});
+
+test("读取中停止，取消后不再获取下一页或转存", async () => {
+  const { f, controller } = listingFixture();
+  const result = await f.service.handle({ op: "download", folderId: "" }, { ...context, job: {
+    signal: controller.signal, progress(p) { if (p.stage === "directory" && p.done === 1) controller.abort(); }
+  } });
+  assert.equal(result.cancelled, true);
+  assert.equal(f.clientCalls.filter(c => c.method === "listFolder").length, 1);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("校验阶段停止，终止后续任务并阻断提交", async () => {
+  const { f, controller } = listingFixture();
+  const result = await f.service.handle({ op: "download", folderId: "" }, { ...context, job: {
+    signal: controller.signal, progress(p) { if (p.stage === "verify" && p.done >= 3) controller.abort(); }
+  } });
+  assert.equal(result.cancelled, true);
+  assert.ok(f.state.checkedNames.length < 15);
+  assert.equal(f.downloads.length, 0);
+});
+test("混合回执按文件 ID 绑定拒绝项，不把后续未发文件算成未知", async () => {
+  const { f } = listingFixture();
+  f.state.partialBatch = 1;
+  const result = await f.service.handle({ op: "download", folderId: "" }, context);
+  assert.deepEqual([result.sent, result.failed, result.uncertainCount, result.notSent], [8, 2, 1, f.state.checkedNames.length - 11]);
+  assert.deepEqual(result.rejected?.map(file => file.id), ["film1", "film7"]);
+  assert.equal(f.downloads.length, 1);
+});
+
+test("授权弹窗期间切换账号不能转存或发送", async () => {
+  const f = fixture();
+  f.failIntegrity = true;
+  const job = { signal: new AbortController().signal, progress() {} };
+  const request = { op: "download" as const, ids: ["root-file"] };
+  const prompt = await f.service.handle(request, { ...context, job });
+  assert.equal(prompt.needsConsent, true);
+  f.credentials = { accessToken: "different-account", userId: "user-2" };
+  const result = await f.service.handle({ ...request, consent: "allow" }, { ...context, job });
+  assert.match(result.error ?? "", /账号已变化/);
+  assert.equal(f.clientCalls.some(c => c.method === "restoreFiles"), false);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("缺少封面复查时，同 ID 文件不能替换为同名目录", async () => {
+  const f = fixture();
+  f.state.replaceAfterRead = true;
+  const result = await f.service.handle({
+    op: "download", drop: { fileId: "root-file", nameHint: "same.bin", thumbnailKey: "old" },
+  }, context);
+  assert.equal(result.ok, false);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("成功计数和拒绝项矛盾时，自动下载不能再次投递", async () => {
+  const f = fixture();
+  f.state.badReceipt = true;
+  const result = await f.service.handle({ op: "auto" }, context);
+  assert.equal(result.deliveryUncertain, true);
+  assert.equal(result.rejected?.length, 0);
+  assert.equal((await f.service.handle({ op: "auto" }, context)).ok, false);
+  assert.equal(f.downloads.length, 1);
+});
+
+test("授权绑定会话、选择和当前决定，无效授权值不能覆盖拒绝", async () => {
+  for (const change of ["session", "target", "reset", "deny", "invalid"]) {
+    const f = fixture();
+    f.failIntegrity = true;
+    f.credentials = { accessToken: "first-session" };
+    const request = { op: "download" as const, ids: ["root-file"] };
+    assert.equal((await f.service.handle(request, context)).needsConsent, true);
+    if (change === "session") f.credentials = { accessToken: "second-session" };
+    if (change === "target") request.ids = ["folder-file"];
+    if (change === "reset") await f.service.handle({ op: "consent-reset" }, context);
+    if (change === "deny") await f.service.handle({ ...request, consent: "deny" }, context);
+    if (change === "invalid") f.consent = "deny";
+    const consent = change === "invalid" ? false as unknown as "allow" : "allow";
+    const result = await f.service.handle({ ...request, consent }, context);
+    assert.equal(result.ok, false, change);
+    assert.equal(f.clientCalls.some(c => c.method === "restoreFiles"), false);
+    assert.equal(f.downloads.length, 0);
+  }
+});
 
 describe("PikPakDownloadService", () => {
   test("匿名完整直链：通过完整性检查后发送且不读取登录态", async () => {

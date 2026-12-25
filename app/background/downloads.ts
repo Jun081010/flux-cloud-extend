@@ -254,6 +254,7 @@ export async function downloadCloudItems(
   tabId: number,
   pageUrl: string,
   channel?: SendChannel,
+  control?: { signal: AbortSignal; beforeSend?: () => Promise<void>; progress(update: { stage: "send"; done: number; total: number }): void },
 ): Promise<CloudDownloadTaskResult> {
   if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > MAX_CLOUD_DOWNLOAD_ITEMS) {
     return { success: false, sent: 0, failed: 0, message: "invalid items" };
@@ -268,11 +269,20 @@ export async function downloadCloudItems(
   let failed = 0;
   let firstError: string | undefined;
   let lastChannel: SendChannel | undefined;
+  let pendingConfirmation = 0;
+  const rejected: number[] = [];
   const uncertain = () => ({
-    success: false, sent, failed, deliveryUncertain: true,
+    success: false, sent, failed, pendingConfirmation, deliveryUncertain: true, uncertainCount: 1, rejected,
     message: "当前任务送达状态未知，请核对 FluxDown 任务后再继续。",
   });
   for (const { item, headers, cookies } of items) {
+    if (control?.beforeSend && !control.signal.aborted) {
+      try { await control.beforeSend(); } catch {
+        return { success: false, sent, failed, stopped: true, pendingConfirmation, rejected,
+          message: control.signal.aborted ? "已停止后续发送。" : "无法核对当前页面或账号，已停止后续发送。" };
+      }
+    }
+    if (control?.signal.aborted) return { success: false, sent, failed, stopped: true, pendingConfirmation, rejected };
     let result;
     try {
       result = await sendToFluxDown({
@@ -288,16 +298,23 @@ export async function downloadCloudItems(
     } catch {
       return uncertain();
     }
-    if (!result.success && result.message?.startsWith("native_delivery_uncertain_")) return uncertain();
+    if (result.deliveryUncertain || (!result.success && result.message?.startsWith("native_delivery_uncertain_"))) return uncertain();
     if (result.success) {
       sent += 1;
+      const data = result.data;
+      if (data && typeof data === "object" && "transactionIds" in data &&
+          Array.isArray(data.transactionIds) && data.transactionIds.length) pendingConfirmation++;
       lastChannel = result.channel ?? lastChannel;
     } else {
+      rejected.push(sent + failed);
       failed += 1;
       firstError ??= result.message ?? "send failed";
     }
+    control?.progress({ stage: "send", done: sent + failed, total: items.length });
   }
   return {
+    ...(pendingConfirmation ? { pendingConfirmation } : {}),
+    ...(rejected.length ? { rejected } : {}),
     success: failed === 0 && sent > 0,
     sent,
     failed,
@@ -508,19 +525,52 @@ async function sendBatch(
     }));
   if (items.length === 0) return { success: false, message: "No valid items" };
 
+  // success 供只识别布尔结果的调用方使用。部分送达必须走摘要分支，不能让它们按选择数报全成功。
+  async function finish(response: SendResult, poll: boolean): Promise<SendResult> {
+    const { channel, batch } = response;
+    const success = response.success && (!batch || batch.sent === batch.total);
+    const anySent = success || (batch?.sent ?? 0) > 0;
+    const notifyOk = await shouldNotifyChannel(channel);
+    if (anySent) {
+      await incrementStat("sent");
+      if (poll) maybeArmTaskPollForChannel(channel);
+    }
+    if (batch ? batch.failed > 0 : !success) await incrementStat("failed");
+
+    if (batch && !success && batch.failed !== batch.total) {
+      const { total, sent, failed } = batch;
+      const unknown = total - sent - failed;
+      const message = unknown > 0
+        ? `已确认发送 ${sent} 个，失败 ${failed} 个，${unknown} 个未确认。请核对任务列表，勿整批重发。`
+        : t("notify.batchResult", { total: String(total), sent: String(sent), failed: String(failed) });
+      if (notifyOk) notify(t("panel.batchDownload"), message);
+      return { success: false, channel, batch, message, deliveryUncertain: unknown > 0 };
+    }
+    if (success) {
+      if (notifyOk) {
+        const detail = batch ? t("notify.batchSentDetail", { count: String(batch.sent) }) : t("list.sent");
+        notify(t("notify.downloadSent"), detail);
+      }
+      return { success, channel, batch };
+    }
+    if (notifyOk) notify(t("notify.sendFailed"), describeSendError(response.message));
+    return { success, channel, batch, message: response.message };
+  }
+
   // === fluxdown:// 协议模式（仅桌面；Android 由 Intent 交接取代）：逐条唤起（认证信息无法携带；带音频轨的必须走 NMH/远程） ===
   const settings = await getCachedSettings();
   if (settings.enableFluxdownProtocol && !channel && !items.some((item) => item.audioUrl) && !(await isAndroidPlatform())) {
-    let sent = 0;
+    const batch = { total: items.length, sent: 0, failed: 0 };
     for (const item of items) {
-      if (await openProtocolUrl(item.url, item.filename)) sent++;
+      try {
+        if (await openProtocolUrl(item.url, item.filename)) batch.sent++;
+        else batch.failed++;
+      } catch {
+        // 缺少唤起结果，不能断言失败或重发。
+      }
       await sleep(800);
     }
-    await incrementStat(sent > 0 ? "sent" : "failed");
-    if (sent > 0 && (await shouldNotifyChannel("local"))) {
-      notify(t("notify.downloadSent"), t("notify.batchSentDetail", { count: String(sent) }));
-    }
-    return { success: sent > 0, channel: "local" };
+    return finish({ success: batch.sent === batch.total, channel: "local", batch }, false);
   }
 
   // 预热 NMH：App 冷启动与下方逐项 cookie 收集（各 500ms 上限）并行
@@ -577,19 +627,7 @@ async function sendBatch(
     }),
   );
 
-  const response = await sendBatchDownloadRequest(batchItems, channel);
-  const notifyOk = await shouldNotifyChannel(response.channel);
-  if (response.success) {
-    await incrementStat("sent");
-    maybeArmTaskPollForChannel(response.channel);
-    if (notifyOk) {
-      notify(t("notify.downloadSent"), t("notify.batchSentDetail", { count: String(items.length) }));
-    }
-    return { success: true, channel: response.channel };
-  }
-  await incrementStat("failed");
-  if (notifyOk) notify(t("notify.sendFailed"), describeSendError(response.message));
-  return { success: false, message: response.message, channel: response.channel };
+  return finish(await sendBatchDownloadRequest(batchItems, channel), true);
 }
 
 /** 资源行下载：只有一条走 sendToFluxDown（可携带完整认证与请求事务），多条走批量。 */

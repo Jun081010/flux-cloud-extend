@@ -5,13 +5,12 @@ import { browser } from "wxt/browser";
 import type { Browser } from "wxt/browser";
 import { profileFor } from "@/utils/site-profiles";
 import {
-  sendBatchDownloadRequest,
   sendDownloadRequest,
   warmupNativeHost,
   isUnreachableFailure,
   isDeliveryUncertainFailure,
 } from "@/utils/download-dispatch";
-import type { DownloadRequest } from "@/utils/native-messaging";
+import type { ApiResponse, DownloadRequest } from "@/utils/native-messaging";
 import { extractCleanFilename } from "@/utils/filename";
 import { t } from "@/utils/i18n";
 import { allowBypass, claimAppDownNotice, markAppDown, markAppUp, probeAppReachable } from "./breaker";
@@ -23,7 +22,6 @@ import type { CapturedBody } from "./request-record";
 import { getCachedProfiles, getCachedSettings } from "./settings-cache";
 import { incrementStat } from "./stats";
 import { getSystemProxy } from "@/utils/system-proxy";
-import { nmhListTasks } from "@/utils/native-messaging";
 import { maybeArmTaskPollForChannel } from "./tasks";
 import { getEngine } from "./rules-store";
 import { logError, logWarn } from "@/utils/error-log";
@@ -84,6 +82,15 @@ function hostOfUrl(url: string | undefined): string | undefined {
   }
 }
 
+/** 服务端错误和文件名可能包含签名链接，不把地址带进通知和诊断。 */
+function safeDetail(value?: string): string | undefined {
+  return value && !/(?::|%3a)(?:\/\/|%2f%2f)/i.test(value) ? value : undefined;
+}
+
+function displayName(url: string, filename?: string): string {
+  return safeDetail(filename || extractCleanFilename(undefined, url)) || hostOfUrl(url) || "…";
+}
+
 /** 站点配置的保存目录：页面 host 优先，其次 referrer、下载 URL 的 host；全部为空则不下发。 */
 export async function resolveSaveDir(input: SendInput): Promise<string | undefined> {
   const profiles = await getCachedProfiles();
@@ -106,29 +113,28 @@ export async function openProtocolUrl(
   const params = new URLSearchParams({ url });
   if (filename) params.set("filename", filename);
   const protocolUrl = `fluxdown://download?${params.toString()}`;
-  console.log("[FluxDown] protocol mode — opening:", protocolUrl);
   return openInHandoffTab(protocolUrl);
 }
 
 // 投递失败的表单 POST 下载：原下载已被取消，回退时需要原 method/body 重放。
 const failedPostRecords = new Map<string, { body?: CapturedBody }>();
 
-// 被 App/远端明确拒绝（而非不可达）的发送，按 URL 记录供 fallbackAfterSendFailure
-// 区分处理；条目在下次发送同一 URL 或回退消费时清除，数量封顶防泄漏。
-const rejectedSends = new Map<
-  string,
-  { message?: string; notified: boolean }
->();
-// 请求可能已送达 App 但没收到确认：只通知，绝不自动回退浏览器或远程。
-const uncertainSends = new Map<string, { message?: string; notified: boolean }>();
+// 多个拦截项可能共享一次发送。失败回执在同 URL 下次发送时失效，只允许消费一次。
+type FailureKind = "uncertain" | "rejected" | "unreachable";
+const failedSends = new Map<string, { kind: FailureKind; message?: string; notified: boolean }>();
 const REJECT_NOTIFY_INTERVAL_MS = 30_000;
 let _lastRejectNotifyAt = 0;
 
+function rememberFailure(url: string, kind: FailureKind, notified: boolean, message?: string): void {
+  if (failedSends.size >= 64) failedSends.delete(failedSends.keys().next().value!);
+  failedSends.set(url, { kind, message, notified });
+}
+
 // ===== 自动拦截的短窗去重（#1048） =====
 // 一次点击在部分 Chromium 分支会产生两个 download item，按 id 互斥拦不住；
-// 同 method + URL + 请求体在发送中 / 成功后 3s 内再次自动发送，复用第一次的结果（调用方照常取消多余的下载项）。
+// 同 method + URL + 请求体在发送中或可能已送达后的 3s 内复用回执。
 const INTERCEPT_DEDUPE_WINDOW_MS = 3000;
-const interceptDeduper = createSendDeduper<SendOutcome>(INTERCEPT_DEDUPE_WINDOW_MS);
+const interceptDeduper = createSendDeduper<{ success: boolean; outcome: SendOutcome }>(INTERCEPT_DEDUPE_WINDOW_MS);
 
 // ===== 核心：发送下载请求到 FluxDown App =====
 export function sendToFluxDown(input: SendInput): Promise<SendOutcome> {
@@ -137,19 +143,48 @@ export function sendToFluxDown(input: SendInput): Promise<SendOutcome> {
   // 键必须在同步段（任何 await 之前）算出：deliverToFluxDown 之后会消费并清掉该 URL 的请求记录。
   // 与 deliverToFluxDown 一致只认下载 URL 自身的记录，键才对应真正送出的 method / body。
   const key = interceptDedupeKey(input.url, lookupRequestRecord(requestRecordCache, input.url));
-  const { promise, reused } = interceptDeduper.run(key, () => deliverToFluxDown(input));
+  const { promise, reused } = interceptDeduper.run(key, async () => {
+    const outcome = await deliverToFluxDown(input);
+    // 去重器只缓存 success，未确认时也要阻止第二个下载项重投，但仍向调用方返回原失败。
+    return { success: outcome.success || outcome.deliveryUncertain === true, outcome };
+  });
   if (reused) {
-    console.info(
-      "[FluxDown] duplicate intercept send suppressed:",
-      { url: input.url, downloadId: input.downloadId },
-      new Error("intercept dedupe").stack,
-    );
+    console.info("[FluxDown] duplicate intercept send suppressed", { downloadId: input.downloadId });
   }
-  return promise;
+  return promise.then(({ outcome }) => outcome);
+}
+
+/** 本机直接建任务与确认框事务互斥，只有明确拒绝或写入前失败才允许重放。 */
+function readReceipt(response: ApiResponse): { taskId?: string; failure?: FailureKind } {
+  if (isDeliveryUncertainFailure(response)) return { failure: "uncertain" };
+  const { data, taskId: direct, message } = response;
+  const record = data && typeof data === "object" ? data : undefined;
+  const transactions = record && "transactionIds" in record ? record.transactionIds : undefined;
+  const pending = Array.isArray(transactions) && transactions.length > 0;
+  const nested = record && "taskId" in record ? record.taskId : undefined;
+  if (response.success === true) {
+    if (response.channel !== "local" || pending) return {};
+    if (direct !== undefined && nested !== undefined && direct !== nested) return {};
+    const id = direct ?? nested;
+    return { taskId: typeof id === "string" ? safeDetail(id.trim()) : undefined };
+  }
+  if (response.success !== false || !response.channel || pending || direct || nested || !message?.trim()) {
+    return { failure: "uncertain" };
+  }
+  if (response.channel === "local" && (message === "native_messaging_unavailable" || message === "postMessage failed")) {
+    return { failure: "unreachable" };
+  }
+  // 超时、断连、代理错误和非协议响应都不能靠事后探活判定未送达。
+  if (isUnreachableFailure(response) || /^(remote_bad_response|HTTP (?:408|5\d\d)|unknown$)/i.test(message)) {
+    return { failure: "uncertain" };
+  }
+  return { failure: "rejected" };
 }
 
 async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
   const { url, referrer, filename, fileSize, mimeType, originalUrl, storedCookies, storedHeaders, audioUrl, channel } = input;
+  failedSends.delete(url);
+  failedPostRecords.delete(url);
   // === fluxdown:// 自定义协议模式 ===
   // 开启后跳过 NMH/远端投递，经协议 URL 唤起 FluxDown 客户端。
   // 限制：不经过 NMH，Cookie/Headers/method/body 无法携带，适用于公开文件。仅桌面：Android 由 Intent 交接（可携带 Cookie / 请求头）取代。
@@ -159,9 +194,10 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
     // 否则音频轨会被静默丢弃，最终得到无声视频。
     if (protocolSettings.enableFluxdownProtocol && !audioUrl && !channel && !(await isAndroidPlatform())) {
       const ok = await openProtocolUrl(url, filename);
+      if (!ok) rememberFailure(url, "unreachable", false);
       await incrementStat(ok ? "sent" : "failed");
       if (ok && (await shouldNotifyChannel("local"))) {
-        const shownName = filename || extractCleanFilename(undefined, url) || url;
+        const shownName = displayName(url, filename);
         notify(t("notify.downloadSent"), t("notify.sentToFluxDown", { name: shownName }));
       }
       return { success: ok, channel: "local" };
@@ -193,8 +229,8 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
         ),
       ]);
       cookieString = cookiesResult.map((c) => `${c.name}=${c.value}`).join("; ");
-    } catch (e) {
-      logWarn("[FluxDown] Failed/timeout to extract cookies via API:", e);
+    } catch {
+      logWarn("[FluxDown] Failed/timeout to extract cookies via API");
     }
   }
 
@@ -236,66 +272,57 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
     proxyUrl: (await resolveProxyUrl()) || undefined,
   };
 
-  rejectedSends.delete(url);
-  uncertainSends.delete(url);
-  failedPostRecords.delete(url);
-  const response = await sendDownloadRequest(request, channel);
-  // NMH 返回 success 可能只是"已接受"而未实际建任务（FluxDown 引擎 IPC bug）。
-  // 延迟检查引擎任务列表；若未建立新任务，回退到浏览器原生下载（浏览器走系统代理）。
-  if (
-    response.success &&
-    !channel &&
-    input.origin === "intercept"
-  ) {
-    await new Promise((r) => setTimeout(r, 3000));
-    const built = await engineBuiltTask(url);
-    if (!built) {
-      console.warn(
-        "[FluxDown] NMH accepted but engine built no task — falling back to browser download:",
-        url,
-      );
-      await fallbackToBrowserDownload(url, filename);
-      return {
-        success: true,
-        channel: response.channel ?? "local",
-        message: "engine_no_task_fallback_browser",
-      };
-    }
+  let response: ApiResponse;
+  try {
+    response = await sendDownloadRequest(request, channel);
+  } catch {
+    // 请求可能已经写出。不能让上层把异常当作尚未投递而重放。
+    response = { success: false, channel, data: { deliveryUncertain: true } };
   }
-  const notifyOk = await shouldNotifyChannel(response.channel);
+  const { taskId, failure } = readReceipt(response);
+  const notifyOk = await shouldNotifyChannel(response.channel).catch(() => false);
 
-  if (response.success) {
-    // 发送成功 → 本机 App 在线，立即解除可用性熔断；远程成功不代表本机在线。
-    if (response.channel !== "remote") markAppUp();
+  if (!failure) {
+    // success 表示已交接。改名、列表延迟、待确认或远程投递都可能查不到本机任务，
+    // 不以本机列表的缺失触发重放，也不把未标通道的回执当成本机在线。
+    const outcome: SendOutcome = { success: true, channel: response.channel, data: response.data };
+    if (response.channel === "local") {
+      if (taskId) outcome.taskId = taskId;
+      markAppUp();
+      maybeArmTaskPollForChannel(response.channel);
+    }
     await incrementStat("sent");
-    maybeArmTaskPollForChannel(response.channel);
     // notify 内置 5s 同文去重，密集拦截同一文件不会弹窗风暴。
     if (notifyOk) {
-      const shownName = filename || extractCleanFilename(undefined, url) || url;
+      const shownName = displayName(url, filename);
       notify(t("notify.downloadSent"), t("notify.sentToFluxDown", { name: shownName }));
     }
-    const outcome: SendOutcome = { success: true, channel: response.channel, data: response.data };
-    for (const observer of sendObservers) observer(input, outcome);
+    for (const observer of sendObservers) {
+      try {
+        observer(input, outcome);
+      } catch {
+        logWarn("[FluxDown] send observer failed after delivery");
+      }
+    }
     return outcome;
   }
 
   await incrementStat("failed");
-  logWarn("[FluxDown] sendToFluxDown failed:", response.message, "url:", url);
+  const message = safeDetail(response.message) ??
+    (response.message?.startsWith("remote_unreachable") ? "remote_unreachable" : undefined);
+  rememberFailure(url, failure, notifyOk, message);
+  logWarn("[FluxDown] sendToFluxDown failed", response.channel, message);
   if (notifyOk) {
-    notify(t("notify.sendFailed"), describeSendError(response.message));
+    notify(t("notify.sendFailed"), describeSendError(message));
   }
-  if (isDeliveryUncertainFailure(response)) {
-    if (uncertainSends.size >= 64) uncertainSends.clear();
-    uncertainSends.set(url, { message: response.message, notified: notifyOk });
-  } else if (!isUnreachableFailure(response)) {
-    if (rejectedSends.size >= 64) rejectedSends.clear();
-    rejectedSends.set(url, { message: response.message, notified: notifyOk });
+  if (failure === "uncertain") {
+    return { success: false, deliveryUncertain: true, message, channel: response.channel };
   }
   if (reqRecord.method) {
     if (failedPostRecords.size >= 32) failedPostRecords.clear();
     failedPostRecords.set(url, { body: reqRecord.body });
   }
-  return { success: false, message: response.message, channel: response.channel };
+  return { success: false, message, channel: response.channel };
 }
 
 /**
@@ -317,7 +344,7 @@ export function describeSendError(message?: string): string {
     return t("remote.testUnreachable");
   if (message && ANDROID_UNSUPPORTED_MESSAGES.has(message)) return t("notify.androidUnsupported");
   if (message === "android_handoff_failed") return t("notify.androidHandoffFailed");
-  return t("notify.connectionFailed", { message: message || "unknown" });
+  return t("notify.connectionFailed", { message: safeDetail(message) || "unknown" });
 }
 
 /**
@@ -395,11 +422,10 @@ export async function fallbackToBrowserDownload(
       // Firefox for Android 没有 downloads API：在新标签页导航到该链接，交给浏览器自己下载
       // （上面的 bypass 令牌让 blocking 拦截放行）。POST 事务无法以导航重放。
       if (post) {
-        notify(t("notify.sendFailed"), url);
+        notify(t("notify.sendFailed"), displayName(url, filename));
         return;
       }
       await browser.tabs.create({ url, active: true });
-      console.log("[FluxDown] Fallback: opened link for browser download:", url);
     } else {
       const opts: Browser.downloads.DownloadOptions = { url };
       if (filename) opts.filename = filename;
@@ -407,7 +433,7 @@ export async function fallbackToBrowserDownload(
         const replay = buildPostReplay(url, post.body);
         if (!replay) {
           // 多部分/二进制请求体无法无损重建，GET 重发只会落盘一个损坏文件。
-          notify(t("notify.sendFailed"), url);
+          notify(t("notify.sendFailed"), displayName(url, filename));
           return;
         }
         opts.method = "POST";
@@ -415,18 +441,14 @@ export async function fallbackToBrowserDownload(
         opts.headers = replay.headers;
       }
       await browser.downloads.download(opts);
-      console.log("[FluxDown] Fallback: re-initiated browser download:", url);
     }
-  } catch (e) {
-    logError(
-      "[FluxDown] Fallback: failed to re-initiate browser download:",
-      e,
-    );
+  } catch {
+    logError("[FluxDown] Fallback: failed to re-initiate browser download");
   }
   if (!silent) {
     notify(
       t("notify.fallbackBrowser"),
-      t("notify.fallbackBrowserDetail", { url }),
+      t("notify.fallbackBrowserDetail", { url: displayName(url, filename) }),
     );
   }
 }
@@ -434,12 +456,10 @@ export async function fallbackToBrowserDownload(
 /**
  * sendToFluxDown 失败后的智能回退。
  *
- * 失败分两类：
+ * - 送达不确定：只通知，不能用探活结果推断先前的请求是否已被处理。
  * - 业务拒绝（App/远端明确回了失败：队列满、鉴权失败、建任务失败…）：请求没有
  *   被处理，直接回退浏览器下载，不探活、不动熔断器（App 明明在线）。
- * - 不可达/超时/未知：NMH 通信存在瞬态失败，消息可能已送达 App 但响应丢失，
- *   直接回退会导致"双下载"。此时先 ping：在线 → 视为已送达，跳过回退；
- *   不可达 → 回退并启动熔断。
+ * - 连接建立或写入前失败：先探活，仍不可达才回退并启动熔断。
  */
 export async function fallbackAfterSendFailure(
   url: string,
@@ -447,46 +467,34 @@ export async function fallbackAfterSendFailure(
   silent = false,
   channel?: SendChannel,
 ): Promise<void> {
-  const uncertain = uncertainSends.get(url);
-  uncertainSends.delete(url);
-  if (uncertain) {
-    if (!uncertain.notified) {
-      notify(t("notify.sendFailed"), describeSendError(uncertain.message));
-    }
-    logWarn(
-      "[FluxDown] Delivery is uncertain — skipping browser/remote fallback to avoid duplicate download:",
-      uncertain.message,
-      url,
-    );
+  const failure = failedSends.get(url);
+  // 缺少回执或已由另一个拦截项消费时，不得仅凭本机离线重放。
+  if (!failure) return;
+  failedSends.delete(url);
+  if (failure.kind === "uncertain") {
+    if (!failure.notified) notify(t("notify.sendFailed"), describeSendError(failure.message));
+    logWarn("[FluxDown] Delivery is uncertain — skipping fallback");
     return;
   }
-  const rejection = rejectedSends.get(url);
-  rejectedSends.delete(url);
   // 显式通道（用户手动选「本机 / 远程」）：失败只通知，不探活、不熔断、不回退浏览器下载。
   if (channel) {
-    if (rejection && !rejection.notified) {
-      notify(t("notify.sendFailed"), describeSendError(rejection.message));
-    }
+    if (!failure.notified) notify(t("notify.sendFailed"), describeSendError(failure.message));
     return;
   }
-  if (rejection) {
+  if (failure.kind === "rejected") {
     const { fallbackOnReject } = await getCachedSettings();
     const now = Date.now();
     // 回退关闭时只通知：用户明确不希望被拒绝的下载落回浏览器。
-    const mustNotify = !fallbackOnReject && !rejection.notified;
+    const mustNotify = !fallbackOnReject && !failure.notified;
     if (
       mustNotify ||
-      (!silent && !rejection.notified && now - _lastRejectNotifyAt > REJECT_NOTIFY_INTERVAL_MS)
+      (!silent && !failure.notified && now - _lastRejectNotifyAt > REJECT_NOTIFY_INTERVAL_MS)
     ) {
       _lastRejectNotifyAt = now;
-      notify(t("notify.sendFailed"), describeSendError(rejection.message));
+      notify(t("notify.sendFailed"), describeSendError(failure.message));
     }
     if (!fallbackOnReject) return;
-    logWarn(
-      "[FluxDown] Send rejected by FluxDown — falling back to browser download:",
-      rejection.message,
-      url,
-    );
+    logWarn("[FluxDown] Send rejected by FluxDown — falling back to browser download");
     await fallbackToBrowserDownload(url, filename, true);
     return;
   }
@@ -497,12 +505,9 @@ export async function fallbackAfterSendFailure(
     // 经单航班守卫复用并发探测（review round2 发现 #4）。
     const appAlive = await probeAppReachable();
     if (appAlive) {
-      // App 在线（消息大概率已送达）→ 解除熔断，跳过回退避免双下载。
+      // 探活只反映当前可用性，沿用在线时解除熔断、跳过回退的策略。
       markAppUp();
-      console.log(
-        "[FluxDown] App is alive after send failure — skipping browser fallback (message likely delivered):",
-        url,
-      );
+      console.log("[FluxDown] App is alive after send failure — skipping browser fallback");
       return;
     }
   } catch {
@@ -530,28 +535,5 @@ async function resolveProxyUrl(): Promise<string> {
     return proxy.enabled ? proxy.url : "";
   } catch {
     return "";
-  }
-}
-
-/**
- * 检查引擎任务列表中是否已出现新建任务。若 NMH 返回 success 但引擎未建任务（FluxDown
- * 引擎 IPC bug），扩展应回退到浏览器原生下载（浏览器走系统代理，能下载 video.twimg.com 等 CDN）。
- */
-async function engineBuiltTask(url: string): Promise<boolean> {
-  try {
-    const resp = await nmhListTasks();
-    if (!resp.success || !Array.isArray(resp.tasks)) return false;
-    const nowMs = Date.now();
-    const sinceMs = nowMs - 15000;
-    return resp.tasks.some((t) => {
-      const createdMs = Number(t.createdAt || 0) * 1000;
-      return (
-        createdMs >= sinceMs &&
-        createdMs <= nowMs + 2000 &&
-          t.fileName === extractCleanFilename(undefined, url)
-      );
-    });
-  } catch {
-    return false;
   }
 }

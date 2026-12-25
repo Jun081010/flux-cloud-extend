@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CandidateRow, ResourceRow, SendResult, TabView } from "@/background/protocol";
 import type { ResourceType } from "@/utils/resource-types";
 import { sendAction } from "@/utils/messaging";
+import { t as translate } from "@/utils/i18n";
 import { Badge } from "@/ui/components/Badge";
 import { Button } from "@/ui/components/Button";
 import { EmptyState } from "@/ui/components/EmptyState";
@@ -26,6 +27,8 @@ import "./features.css";
 export interface ListSelection {
   candidateIds: string[];
   resourceIds: string[];
+  /** 内置批量栏和侧栏共用。只移除这次已投递或无法安全重试的选择。 */
+  clearSubmitted?: (keys: string[]) => void;
 }
 
 type TypeFilter = "all" | ResourceType;
@@ -65,7 +68,26 @@ function allRows(view: TabView): CandidateRow[] {
 /** 批量下载所选项：候选逐个发送（各取播放中/首个清晰度），文件一次性批量发送。 */
 export async function downloadSelection(view: TabView, sel: ListSelection): Promise<SendResult> {
   const byId = new Map(allRows(view).map((r) => [r.candidate.id, r]));
-  let failure: SendResult | null = null;
+  const batch = { total: 0, sent: 0, failed: 0 };
+  const submitted: string[] = [];
+  let failure: SendResult | undefined;
+  function record(res: SendResult | undefined, keys: string[]) {
+    const uncertain = !res || res.deliveryUncertain ||
+      /^(native_delivery_uncertain_|remote_unreachable|remote_bad_response|HTTP 5\d\d)/i.test(res.message ?? "");
+    // 文件批次可能经过后台去重。无逐项回执时不能把请求级结果乘以选择数。
+    const counts = res?.batch ?? {
+      total: keys.length,
+      sent: !uncertain && keys.length === 1 && res?.success ? 1 : 0,
+      failed: !uncertain && keys.length === 1 && !res?.success ? 1 : 0,
+    };
+    batch.total += counts.total;
+    batch.sent += counts.sent;
+    batch.failed += counts.failed;
+    if (!res?.success || uncertain || (res.batch && counts.sent < counts.total)) {
+      failure ??= res ?? { success: false };
+    }
+    if (res?.success || uncertain || (res?.batch && counts.failed < counts.total)) submitted.push(...keys);
+  }
   for (const id of sel.candidateIds) {
     const row = byId.get(id);
     const res = await sendAction<"downloadCandidate">({
@@ -73,18 +95,28 @@ export async function downloadSelection(view: TabView, sel: ListSelection): Prom
       tabId: view.tabId,
       candidateId: id,
       variantId: row ? shownVariant(row)?.id : undefined,
-    });
-    if (!res?.success) failure ??= res ?? { success: false };
+    }).catch(() => undefined);
+    record(res, [candKey(id)]);
   }
   if (sel.resourceIds.length > 0) {
     const res = await sendAction<"downloadResources">({
       action: "downloadResources",
       tabId: view.tabId,
       resourceIds: sel.resourceIds,
-    });
-    if (!res?.success) failure ??= res ?? { success: false };
+    }).catch(() => undefined);
+    record(res, sel.resourceIds.map(resKey));
   }
-  return failure ?? { success: true };
+  if (submitted.length) sel.clearSubmitted?.(submitted);
+  if (!failure) return batch.sent === batch.total ? { success: true, batch } : { success: true };
+  if (!submitted.length) return failure;
+
+  const { total, sent, failed } = batch;
+  const unknown = total - sent - failed;
+  if (failure.batch?.total === total && failure.message && !failure.success) return failure;
+  const message = unknown > 0
+    ? `已确认发送 ${sent} 个，失败 ${failed} 个，${unknown} 个未确认。请核对任务列表，勿整批重发。`
+    : translate("notify.batchResult", { total: String(total), sent: String(sent), failed: String(failed) });
+  return { success: false, batch, message, deliveryUncertain: unknown > 0 };
 }
 
 interface Props {
@@ -136,7 +168,15 @@ export function ResourceList(props: Props): JSX.Element {
   }, [view]);
 
   const selection = useMemo<ListSelection>(() => {
-    const out: ListSelection = { candidateIds: [], resourceIds: [] };
+    const out: ListSelection = {
+      candidateIds: [],
+      resourceIds: [],
+      clearSubmitted: keys => setSelected(prev => {
+        const next = new Set(prev);
+        for (const key of keys) next.delete(key);
+        return next;
+      }),
+    };
     for (const k of selected) {
       if (k.startsWith("c:")) out.candidateIds.push(k.slice(2));
       else out.resourceIds.push(k.slice(2));
@@ -198,6 +238,7 @@ export function ResourceList(props: Props): JSX.Element {
 
   const report = (res: SendResult | undefined) => {
     if (res?.success) showToast(t("list.sent"), "success");
+    else if (res?.message && (res.batch?.sent || res.deliveryUncertain)) showToast(res.message, "info");
     else showToast(res?.message || t("list.sendFailed"), "error");
   };
 
@@ -252,7 +293,6 @@ export function ResourceList(props: Props): JSX.Element {
     try {
       const res = await downloadSelection(view, selection);
       report(res);
-      if (res.success) setSelected(new Set());
     } catch {
       report(undefined);
     } finally {

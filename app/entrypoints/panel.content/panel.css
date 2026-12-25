@@ -385,3 +385,21 @@
 .fd-drag-caption.matched { border-left-color: #16a34a; }
 .fd-drag-caption strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .fd-drag-caption span { font-size: 12px; color: var(--fd-text-secondary); }
+
+.fd-job-badge {
+  position: fixed;
+  z-index: 2147483646;
+  pointer-events: auto;
+  border: 0;
+  border-radius: 14px;
+  padding: 7px 11px;
+  background: #214dc1;
+  color: white;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fd-cloud-status.fd-job {
+  color: var(--fd-text);
+  background: transparent;
+  justify-content: space-between;
+}

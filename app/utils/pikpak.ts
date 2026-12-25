@@ -1,5 +1,49 @@
 import { parseContentDispositionFilename } from "./filename";
 
+export interface PikPakNameMatchable {
+  id: string;
+  name: string;
+  parentId?: string;
+  thumbnailKey?: string;
+  isDir?: boolean;
+}
+
+export interface PikPakHints {
+  fileId?: string;
+  parentId?: string;
+  thumbnailKey?: string;
+  routeId?: string;
+}
+
+/** 只在本次快照中求交集。失效 ID、冲突线索和同名多候选都不能猜。 */
+export function matchPikPakItem<T extends PikPakNameMatchable>(
+  nameHint: string | null,
+  items: readonly T[],
+  hints: PikPakHints = {},
+): T | null {
+  let pool = items;
+  const route = hints.routeId ? items.find((item) => item.id === hints.routeId) : undefined;
+  if (hints.routeId && !route) return null;
+  if (route?.isDir) pool = pool.filter((item) => item.parentId === route.id);
+  else if (route) pool = [route];
+  if (hints.parentId !== undefined) pool = pool.filter((item) => item.parentId === hints.parentId);
+  if (hints.fileId) pool = pool.filter((item) => item.id === hints.fileId);
+  const cover = hints.thumbnailKey;
+  const knownCover = cover && items.some((item) => item.thumbnailKey === cover);
+  // 有可比的封面元数据时，旧卡片不能靠重名匹配到新文件。
+  if (cover && !knownCover && pool.some((item) => item.thumbnailKey)) return null;
+  if (knownCover) pool = pool.filter((item) => item.thumbnailKey === cover);
+  const name = nameHint?.trim();
+  if (name) {
+    pool = pool.filter((item) => item.name.trim() === name);
+    if (!hints.fileId && !route && hints.parentId === undefined && !knownCover
+      && pool.some(item => item.parentId)) return null;
+  } else if (!hints.fileId && !knownCover && (route ? route.isDir : items.length !== 1 || items[0].isDir)) {
+    return null;
+  }
+  return pool.length === 1 ? pool[0] : null;
+}
+
 export interface PikPakShareUrl {
   shareId: string;
   fileId?: string;
@@ -77,6 +121,7 @@ export interface PikPakSelectedMedia {
 }
 
 export interface CheckPikPakMediaIntegrityOptions {
+  signal?: AbortSignal;
   /** 原文件名。仅视频扩展名启用图片和预览检查。 */
   expectedFilename?: string;
   fetch?: PikPakFetch;
@@ -539,6 +584,7 @@ async function probeRange(
   size: number,
   timeoutMs: number,
   expectVideo: boolean,
+  signal?: AbortSignal,
 ): Promise<{ ok: true; total: number } | { ok: false; reason: string; needsLogin?: boolean }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -548,7 +594,7 @@ async function probeRange(
       response = await fetcher(url, {
         method: "GET",
         headers: { Range: `bytes=${offset}-${offset}` },
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       });
     } catch {
       return { ok: false, reason: "无法访问媒体地址（网络错误或超时）", needsLogin: false };
@@ -649,7 +695,7 @@ export async function checkPikPakMediaIntegrity(
   const offsets = [0, Math.floor(size / 2), size - 1].filter((value, index, values) => values.indexOf(value) === index);
   for (const [index, offset] of offsets.entries()) {
     if (index + 1 > maxProbeBytes) break;
-    const result = await probeRange(fetcher, url, offset, size, timeoutMs, expectVideo);
+    const result = await probeRange(fetcher, url, offset, size, timeoutMs, expectVideo, options.signal);
     if (!result.ok) return result;
   }
   return { ok: true, size };

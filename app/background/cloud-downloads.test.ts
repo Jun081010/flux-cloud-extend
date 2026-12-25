@@ -18,6 +18,8 @@ const protocolUrl = new URL("./protocol.ts", import.meta.url).href;
 const emptyModule = "export const browser = {}; export const t = () => ''; export const isAndroidPlatform = () => false; export const notify = () => {}; export const sleep = async () => {}; export const extractCleanFilename = () => ''; export const candidateFilename = () => ''; export const defaultCandidateVariant = () => undefined; export const sendBatchDownloadRequest = async () => ({ success: true }); export const warmupNativeHost = async () => {}; export const getCachedSettings = async () => ({}); export const extractAuthFromCache = () => undefined; export const requestHeaderCache = () => undefined; export const withBrowserUserAgent = (h) => h; export const describeSendError = (e) => String(e); export const openProtocolUrl = async () => {}; export const resolveSaveDir = async () => undefined; export const shouldNotifyChannel = async () => false; export const withRuleHeaders = (_u, _r, h) => h; export const incrementStat = async () => {}; export const maybeArmTaskPollForChannel = () => {}; export const findStoredResource = () => undefined; export const getResources = () => []; export const getTabPageUrl = () => ''; export const mergeStoredHeaders = () => ({}); export const sameOrigin = () => false; export const buildTabView = async () => ({}); export const allRows = () => []; export const findAudioPair = () => null; export const xMediaFilename = () => ''; export const upgradeXImageUrl = (u) => u;";
 const emptyModuleSource = emptyModule + " export const getSystemProxy = async () => null; export const parseP2PName = () => undefined; export const isFragmentMediaUrl = () => false; export const isIncompleteFragmentResource = () => false;";
 const senderMock = `export const sendToFluxDown = (input) => { globalThis.__cloudDownloadSends.push(input);
+  if (input.url.endsWith('/pending')) return Promise.resolve({success:true,data:{transactionIds:['pending']}});
+  if (input.url.endsWith('/reject')) return Promise.resolve({success:false,message:'rejected'});
   if (input.url.endsWith('/throw')) throw new Error('offline');
   if (input.url.endsWith('/timeout')) return Promise.resolve({ success:false, message:'native_delivery_uncertain_timeout' });
   return Promise.resolve({ success: true, sent: 1, failed: 0 }); }; export const describeSendError = (e) => String(e); export const openProtocolUrl = async () => {}; export const resolveSaveDir = async () => undefined; export const shouldNotifyChannel = async () => false; export const withRuleHeaders = (_u, _r, h) => h;`;
@@ -48,6 +50,28 @@ function item(value: unknown) {
 }
 
 describe("downloadCloudItems", () => {
+  test("每项发送前核对账号，变更时停止，待确认任务单独统计", async () => {
+    const items = ["pending", "next"].map(s => ({ url: "https://d.pcs.baidu.com/file/" + s }));
+    let checks = 0;
+    const result = await downloads.downloadCloudItems(items, 7, "https://pan.baidu.com/s/abc", undefined, {
+      signal: new AbortController().signal, progress() {},
+      async beforeSend() { if (++checks === 2) throw Error("account changed"); },
+    });
+    assert.deepEqual([result.sent, result.pendingConfirmation, result.stopped], [1, 1, true]);
+  });
+  test("8 项送达 2 项拒绝时只保留拒绝下标", async () => {
+    const items = Array.from({ length: 10 }, (_, i) => ({ url: "https://d.pcs.baidu.com/file/" + i + ([2, 7].includes(i) ? "/reject" : "") }));
+    const result = await downloads.downloadCloudItems(items, 7, "https://pan.baidu.com/s/abc");
+    assert.deepEqual([result.sent, result.failed, result.rejected], [8, 2, [2, 7]]);
+  });
+  test("停止同一批的后续发送，保留已提交数", async () => {
+    const items = ["a", "b", "c"].map(s => ({ url: "https://d.pcs.baidu.com/file/" + s }));
+    const controller = new AbortController();
+    const result = await downloads.downloadCloudItems(items, 7, "https://pan.baidu.com/s/abc", undefined, {
+      signal: controller.signal, progress() { controller.abort(); },
+    });
+    assert.deepEqual([result.sent, result.failed, result.stopped], [1, 0, true]);
+  });
   for (const event of ["throw", "timeout"]) {
     test(`下载桥 ${event} 时保留已确认数量并停止发送后续任务`, async () => {
       sendCalls.length = 0;

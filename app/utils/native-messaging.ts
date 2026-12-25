@@ -117,8 +117,16 @@ export interface DownloadRequest {
   proxyUrl?: string;
 }
 
+/** 仅统计可确认的投递结果，不代表已建任务。余数为未确认项。 */
+export interface BatchReceipt {
+  total: number;
+  sent: number;
+  failed: number;
+}
+
 export interface ApiResponse {
   success: boolean;
+  batch?: BatchReceipt;
   message?: string;
   taskId?: string;
   /**
@@ -205,13 +213,21 @@ async function sendMessage(
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<ApiResponse> {
   const reply = await shared.send(action, payload, timeoutMs);
-  return {
+  const result: ApiResponse = {
     success: reply.success === true,
     message: typeof reply.message === "string" ? reply.message : undefined,
     taskId: typeof reply.taskId === "string" ? reply.taskId : undefined,
     tasks: Array.isArray(reply.tasks) ? (reply.tasks as TaskBrief[]) : undefined,
     data: reply.data,
   };
+  if (action !== "download" && action !== "batch_download") return result;
+  // 必须在丢弃原始字段前区分明确失败与缺失/异常回执，第二次写入的应答也走这里。
+  if (typeof reply.success !== "boolean" || (!reply.success && (
+    reply.taskId != null || (Array.isArray(reply.transactionIds) && reply.transactionIds.length > 0)
+  ))) {
+    return markDeliveryUncertain(result);
+  }
+  return normalizeDeliveryResponse(result);
 }
 
 /**
@@ -229,6 +245,7 @@ async function sendWithRetry(
   if (result.success) return result;
 
   const nonIdempotent = !IDEMPOTENT_ACTIONS.has(action);
+  if (nonIdempotent && result.message === "postMessage failed" && unconfirmed(result)) return result;
 
   // Retry once on transient failures (gets a fresh NMH process that auto-launches App)
   const retryable =
@@ -375,11 +392,59 @@ function chunkBatchWireItems(
   return chunks;
 }
 
-/**
- * Legacy 回退路径：旧版桌面 App 不识别 batch_download action 时，退化为逐条
- * 发送单个 download 请求（新协议引入前的原始实现，聚合语义原样保留）。
- * 仅由 nmhSendBatchDownloadRequest 在探测到 "unknown action" 响应时整批调用。
- */
+function markDeliveryUncertain(result: ApiResponse): ApiResponse {
+  const data = result.data && typeof result.data === "object" ? result.data : {};
+  return { ...result, success: false, data: { ...data, deliveryUncertain: true } };
+}
+
+/** 在重试或选择下一通道前，把矛盾回执统一归为送达未知。 */
+export function normalizeDeliveryResponse(result: ApiResponse): ApiResponse {
+  return unconfirmed(result) ? markDeliveryUncertain(result) : result;
+}
+
+function unconfirmed(result: ApiResponse): boolean {
+  const { message, data } = result;
+  const record = data && typeof data === "object" ? data as Record<string, unknown> : undefined;
+  if (record?.deliveryUncertain === true) return true;
+  if (result.success === true) return false;
+  // 错误回执却带有任务或待确认事务，不能当作明确拒绝后再次投递。
+  return result.success !== false || !message?.trim() || result.taskId != null || record?.taskId != null ||
+    (Array.isArray(record?.transactionIds) && record.transactionIds.length > 0) ||
+    isDeliveryUncertainMessage(message) ||
+    message === "timeout" || message === "port disconnected" || message === "app_not_running" ||
+    /^(remote_unreachable|remote_bad_response|HTTP (?:408|5\d\d)|unknown$)/i.test(message);
+}
+
+/** 逐条回执可计数。远程合并请求只有请求级应答，不能拆成逐项回执。 */
+export function aggregateBatchResponses(results: ApiResponse[], sizes?: number[]): ApiResponse {
+  const batch = { total: 0, sent: 0, failed: 0 };
+  let firstFailure: ApiResponse | undefined;
+  results.forEach((result, index) => {
+    const size = sizes?.[index] ?? 1;
+    batch.total += size;
+    const uncertain = unconfirmed(result);
+    if (!result.success || uncertain) firstFailure ??= result;
+    // 单个合并请求的明确拒绝仍按请求级错误处理，不推算失败条数。
+    if (size !== 1 || uncertain) return;
+    if (result.success) batch.sent++;
+    else batch.failed++;
+  });
+  // 全部请求均获接受时，保留请求级成功，缺逐项回执时不报成功条数。
+  if (!firstFailure && batch.total > 0) {
+    return batch.sent === batch.total ? { success: true, batch } : { success: true };
+  }
+  if (results.length === 1 && batch.total > 1 && firstFailure && !unconfirmed(firstFailure)) {
+    return firstFailure;
+  }
+  return {
+    success: false,
+    batch,
+    message: firstFailure?.message ?? "All items failed",
+    data: batch.sent + batch.failed < batch.total ? { deliveryUncertain: true } : undefined,
+  };
+}
+
+/** 仅首块收到旧版 App 的 "unknown action" 时才逐条投递。 */
 async function nmhSendBatchDownloadLegacy(
   items: BatchDownloadItem[],
 ): Promise<ApiResponse> {
@@ -402,33 +467,9 @@ async function nmhSendBatchDownloadLegacy(
     ),
   );
 
-  const succeeded = results.filter(
-    (r) => r.status === "fulfilled" && r.value.success,
-  ).length;
-  const failed = results.length - succeeded;
-
-  if (succeeded === 0) {
-    const firstError = results.find(
-      (r) =>
-        (r.status === "fulfilled" && !r.value.success) ||
-        r.status === "rejected",
-    );
-    const message =
-      firstError?.status === "fulfilled"
-        ? firstError.value.message
-        : firstError?.status === "rejected"
-          ? String(firstError.reason)
-          : "All items failed";
-    return { success: false, message: `Batch failed: ${message}` };
-  }
-
-  return {
-    success: true,
-    message:
-      failed > 0
-        ? `${succeeded}/${results.length} items sent (${failed} failed)`
-        : `${succeeded} items sent`,
-  };
+  return aggregateBatchResponses(results.map(r => r.status === "fulfilled"
+    ? r.value
+    : { success: false, data: { deliveryUncertain: true } }));
 }
 
 /**
@@ -444,12 +485,7 @@ async function nmhSendBatchDownloadLegacy(
  * 一块内。多块时按顺序 sendWithRetry：首块唤起 App 小窗，后续块携带同一
  * 批次的剩余条目，由 App 侧 append 到已打开的窗口，不重复弹窗。
  *
- * Legacy 回退：若某块的失败响应 message 含 "unknown action"，说明连接的是
- * 不认识 batch_download action 的旧版 App——整批切换到
- * nmhSendBatchDownloadLegacy 的逐条 download 循环（保留旧实现原样，包括
- * 其 "x/y items sent (z failed)" 部分成功聚合语义）。其余失败（端口不可达、
- * 超时等）按现有语义直接返回该块的失败 ApiResponse，不做逐条回退——是否
- * 改投远程通道由上层 download-dispatch 决定。
+ * 已有分块送达后保留确认过的条目数和事务号，禁止整批改投。
  */
 export async function nmhSendBatchDownloadRequest(
   items: BatchDownloadItem[],
@@ -460,17 +496,23 @@ export async function nmhSendBatchDownloadRequest(
 
   const chunks = chunkBatchWireItems(items.map(toBatchWireItem));
 
-  let sentChunks = 0;
+  let sent = 0;
   const transactionIds: string[] = [];
   for (const chunk of chunks) {
-    const result = await sendWithRetry("batch_download", { items: chunk });
-    if (!result.success) {
-      // 部分成功守卫优先于一切回退：已有分块送达后,无论何种失败都不能
-      // 触发「全量重发」类兜底(legacy 逐条 / 远程改投都会重复已建任务)。
-      if (sentChunks > 0) {
+    const result: ApiResponse = await sendWithRetry("batch_download", { items: chunk })
+      .catch(() => ({ success: false, data: { deliveryUncertain: true } }));
+    const uncertain = unconfirmed(result);
+    if (!result.success || uncertain) {
+      if (sent > 0 || uncertain) {
+        // 后续尚未发送的块确定未投递。当前块超时或断开时，其结果仍未知。
         return {
           success: false,
-          message: `partial batch: ${sentChunks}/${chunks.length} chunks sent, then: ${result.message}`,
+          message: result.message,
+          batch: { total: items.length, sent, failed: items.length - sent - (uncertain ? chunk.length : 0) },
+          data: {
+            ...(transactionIds.length ? { transactionIds } : {}),
+            ...(uncertain ? { deliveryUncertain: true } : {}),
+          },
         };
       }
       if (result.message?.includes("unknown action")) {
@@ -478,7 +520,7 @@ export async function nmhSendBatchDownloadRequest(
       }
       return result;
     }
-    sentChunks += 1;
+    sent += chunk.length;
     const data = result.data;
     if (data && typeof data === "object" && "transactionIds" in data && Array.isArray(data.transactionIds)) {
       for (const id of data.transactionIds) if (typeof id === "string") transactionIds.push(id);
@@ -487,7 +529,7 @@ export async function nmhSendBatchDownloadRequest(
 
   return {
     success: true,
-    message: `${items.length} items sent`,
+    batch: { total: items.length, sent, failed: 0 },
     data: transactionIds.length > 0 ? { transactionIds } : undefined,
   };
 }

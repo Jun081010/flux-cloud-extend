@@ -11,9 +11,8 @@
  *   - "off"（默认）：直透 NMH，行为与远程功能上线前完全一致。
  *   - "always"：直透远程 HTTP；warmupNativeHost 变为 no-op（远程通道无冷启动
  *     问题，无需预热），checkFluxDownAvailable* 改为 remotePing。
- *   - "fallback"：优先 NMH；仅当 NMH 失败原因是"不可达"（连接层/超时，而非
- *     App 主动业务拒绝）或调用抛异常时，才改投远程——避免把一次已被 App
- *     明确拒绝的请求（如参数非法）无意义地在远程重试一遍。可用性探测取
+ *   - "fallback"：优先本机。批量只在确认本机不可达或 Android 无法承载时改投。
+ *     部分送达、回执不明或批量调用抛错时不整批重送。可用性探测取
  *     "NMH ping 或 remote ping 任一成功"。
  *
  * remoteUrl 未配置或当前地址/token 未验证时，远程通道视为不可用，路由退化为
@@ -85,10 +84,11 @@ async function localAvailable(withRetry: boolean): Promise<boolean> {
 
 /** fallback 模式下本机结果是否应改投远程：本机不可达，或 Android Intent 承载不了该请求。 */
 function shouldTryRemote(response: ApiResponse): boolean {
-  if (isDeliveryUncertainFailure(response)) return false;
+  if (response.success !== false || isDeliveryUncertainFailure(response)) return false;
   return (
-    isNmhUnreachable(response) ||
-    (!response.success && response.message !== undefined && ANDROID_UNSUPPORTED_MESSAGES.has(response.message))
+    response.message === "native_messaging_unavailable" ||
+    response.message === "postMessage failed" ||
+    (response.message !== undefined && ANDROID_UNSUPPORTED_MESSAGES.has(response.message))
   );
 }
 
@@ -111,8 +111,7 @@ export function isDeliveryUncertainFailure(response: ApiResponse): boolean {
 
 // NMH 侧代表"不可达"（连接层/瞬态失败）而非 App 业务拒绝的 message 集合，
 // 与 nmh-shared.ts 的连接层失败（SharedFailure）及中继应答的 app_not_running 一一对应。
-// 只有命中此集合，fallback 模式才允许改投远程；其余失败视为 App 已收到请求
-// 并主动拒绝，原样返回，不重复投递。
+// 连接故障并不证明请求未写入，下载改投由 shouldTryRemote 单独判断。
 const NMH_UNREACHABLE_MESSAGES = new Set<string>([
   "native_messaging_unavailable", // connectNative() 不可用/抛异常
   "timeout", // 请求超时无响应
@@ -191,38 +190,33 @@ function effectiveMode(cfg: RoutingConfig): RemoteMode {
 /** 显式指定通道时（UI 的「发到本机 / 发到远程」）绕过 remoteMode 路由。 */
 export type DispatchChannel = "local" | "remote";
 
+/** 异常可能发生在请求写入之后，只报告当前通道的未知结果。 */
+async function sendOnce(channel: DispatchChannel, send: () => Promise<ApiResponse>): Promise<ApiResponse> {
+  try {
+    return stamp(nmh.normalizeDeliveryResponse(await send()), channel);
+  } catch {
+    return { success: false, channel, data: { deliveryUncertain: true } };
+  }
+}
+
 export async function sendDownloadRequest(
   request: DownloadRequest,
   channel?: DispatchChannel,
 ): Promise<ApiResponse> {
-  if (channel === "local") {
-    return stamp(await localSend(request), "local");
-  }
+  const local = () => sendOnce("local", () => localSend(request));
+  const remote = (cfg: RemoteServerConfig) => sendOnce("remote", () => remoteSendDownloadRequest(request, cfg));
+  if (channel === "local") return local();
   if (channel === "remote") {
-    const remote = remoteConfigOf(await getRoutingSettings());
-    if (!remote.remoteUrl) return stamp({ success: false, message: "remote_not_configured" }, "remote");
-    return stamp(await remoteSendDownloadRequest(request, remote), "remote");
+    const cfg = remoteConfigOf(await getRoutingSettings());
+    if (!cfg.remoteUrl) return stamp({ success: false, message: "remote_not_configured" }, "remote");
+    return remote(cfg);
   }
   const cfg = toRoutingConfig(await getRoutingSettings());
   const mode = effectiveMode(cfg);
 
-  if (mode === "off") {
-    return stamp(await localSend(request), "local");
-  }
-  if (mode === "always") {
-    return stamp(await remoteSendDownloadRequest(request, cfg.remote), "remote");
-  }
-
-  // fallback：先本机，仅"不可达"/Android 承载不了或抛异常时改投远程。
-  try {
-    const result = await localSend(request);
-    if (!shouldTryRemote(result)) {
-      return stamp(result, "local");
-    }
-    return stamp(await remoteSendDownloadRequest(request, cfg.remote), "remote");
-  } catch {
-    return stamp(await remoteSendDownloadRequest(request, cfg.remote), "remote");
-  }
+  if (mode === "always") return remote(cfg.remote);
+  const result = await local();
+  return mode === "fallback" && shouldTryRemote(result) ? remote(cfg.remote) : result;
 }
 
 /**
@@ -311,34 +305,16 @@ async function remoteSendBatchPreservingAudio(
   const results = await mapWithConcurrency(
     units,
     TRACK_PAIR_FANOUT_CONCURRENCY,
-    (unit) => unit.run(),
+    async (unit): Promise<ApiResponse> => {
+      try {
+        return await unit.run();
+      } catch {
+        // 其余单元可能已经送达。只标记本次回执缺失，不让异常触发整批重试。
+        return { success: false, data: { deliveryUncertain: true } };
+      }
+    },
   );
-  // 整批只有一个请求时原样返回，保留 remote_auth_failed 等稳定 message 前缀。
-  if (results.length === 1) return results[0];
-
-  // 部分成功聚合语义对齐 NMH legacy 路径的 "x/y items sent (z failed)"：
-  // 任一条目失败都不能让已经建好的任务被上层判定为「整批失败」进而重试
-  // （background.ts 收到 success:false 后 incrementStat("failed") + 失败
-  // 通知，用户手动重试会把已接受的条目重复创建）。批量 POST 是单个 HTTP
-  // 调用，拿不到内部逐条结果，只能按该次调用的成败整体计数。
-  let succeeded = 0;
-  results.forEach((result, i) => {
-    if (result.success) succeeded += units[i].size;
-  });
-  const total = items.length;
-  const failed = total - succeeded;
-
-  if (succeeded === 0) {
-    const firstFailureMessage =
-      results.find((result) => !result.success)?.message ?? "All items failed";
-    return { success: false, message: `Batch failed: ${firstFailureMessage}` };
-  }
-  return {
-    success: true,
-    message: failed > 0
-      ? `${succeeded}/${total} items sent (${failed} failed)`
-      : `${succeeded} items sent`,
-  };
+  return nmh.aggregateBatchResponses(results, units.map(unit => unit.size));
 }
 
 export async function sendBatchDownloadRequest(
@@ -366,21 +342,10 @@ export async function sendBatchDownloadRequest(
     );
   }
 
-  try {
-    const result = await localSendBatch(items);
-    if (!shouldTryRemote(result)) {
-      return stamp(result, "local");
-    }
-    return stamp(
-      await remoteSendBatchPreservingAudio(items, cfg.remote),
-      "remote",
-    );
-  } catch {
-    return stamp(
-      await remoteSendBatchPreservingAudio(items, cfg.remote),
-      "remote",
-    );
-  }
+  // 只有确认本机未投递才可整批改投。抛错时无法确定已经送出多少条。
+  const result = await localSendBatch(items);
+  if (result.batch || !shouldTryRemote(result)) return stamp(result, "local");
+  return stamp(await remoteSendBatchPreservingAudio(items, cfg.remote), "remote");
 }
 
 /**

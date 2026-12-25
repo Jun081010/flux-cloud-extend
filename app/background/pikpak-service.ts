@@ -6,9 +6,11 @@ import type {
   PikPakDirectoryPage,
   PikPakPageRequest,
   PikPakPageResult,
+  PikPakProgress,
 } from "./protocol";
 import {
   isPikPakFolder,
+  matchPikPakItem,
   parsePikPakShareUrl,
   PikPakError,
   selectPikPakMediaCandidates,
@@ -87,7 +89,10 @@ interface ShareContext {
   accountId?: string;
 }
 
+type DownloadJob = { signal: AbortSignal; beforeSend?: () => Promise<void>; progress(update: PikPakProgress): void };
+
 export interface PikPakRequestContext {
+  job?: DownloadJob;
   pageUrl: string;
   tabId: number;
   /** 仅用于面板浏览。下载和快照始终要求一次完整的归属核对。 */
@@ -106,7 +111,7 @@ export interface PikPakServiceDeps {
   readCredentials(tabId: number): Promise<PikPakCredentials>;
   getConsent(): Promise<PikPakConsent>;
   setConsent(consent: PikPakConsent): Promise<void>;
-  checkIntegrity(url: string, size?: number, expectedFilename?: string): Promise<PikPakIntegrityResult>;
+  checkIntegrity(url: string, size?: number, expectedFilename?: string, signal?: AbortSignal): Promise<PikPakIntegrityResult>;
   download(items: CloudDownloadItem[], context: PikPakRequestContext): Promise<CloudDownloadTaskResult>;
   sleep(milliseconds: number): Promise<void>;
   now?(): number;
@@ -130,7 +135,7 @@ function validId(value: unknown): value is string {
 
 function directoryItem(entry: PikPakEntry, parentId: string): CloudPageFile {
   return {
-    id: entry.id, parentId, thumbnailKey: entry.thumbnailKey,
+    id: entry.id, parentId, thumbnailKey: entry.thumbnailKey, ...(entry.hash ? { hash: entry.hash } : {}),
     name: entry.name, size: entry.size ?? 0, isDir: isPikPakFolder(entry),
   };
 }
@@ -235,6 +240,7 @@ export class PikPakDownloadService {
   private readonly now: () => number;
   private readonly autoPending = new Set<string>();
   private readonly autoSeen = new Map<string, { at: number; ok: boolean }>();
+  private readonly prompts = new Map<string, string>();
   private readonly restoredByAccount = new Map<string, string>();
 
   constructor(deps: PikPakServiceDeps) {
@@ -249,9 +255,13 @@ export class PikPakDownloadService {
     const parsed = parsePikPakShareUrl(context.pageUrl);
     if (!parsed) return { ok: false, error: "当前页面不是可识别的 PikPak 分享页。" };
     if (!request || typeof request !== "object") return { ok: false, error: "无效的 PikPak 请求。" };
+    if (request.consent !== undefined && request.consent !== "allow" && request.consent !== "deny") {
+      return { ok: false, error: "无效的 PikPak 授权选择。" };
+    }
     try {
       switch (request.op) {
         case "consent-reset":
+          this.prompts.clear();
           await this.deps.setConsent("unknown");
           return { ok: true, consent: "unknown" };
         case "status":
@@ -267,6 +277,7 @@ export class PikPakDownloadService {
           return { ok: false, error: "不支持的 PikPak 操作。" };
       }
     } catch (error) {
+      if (context.job?.signal.aborted) return { ok: false, cancelled: true, error: "已停止后续操作，已发出的转存或移动请求无法撤回。" };
       if (isAuthError(error)) {
         return { ok: false, needsLogin: true, error: LOGIN_MESSAGE };
       }
@@ -393,6 +404,39 @@ export class PikPakDownloadService {
     return { ok: true, items: entries };
   }
 
+  /** 在同一份新鲜目录中核对拖放线索和下载目标，不跨操作复用。 */
+  private async resolveDrop(
+    share: ShareContext, drop: NonNullable<PikPakPageRequest["drop"]>, scopeId?: string, job?: DownloadJob,
+  ): Promise<{ picked: CloudPageFile; targets: ShareTreeFile[] }> {
+    if ((drop.fileId !== undefined && !validId(drop.fileId)) ||
+        (drop.nameHint !== null && typeof drop.nameHint !== "string") ||
+        (!drop.fileId && !drop.nameHint?.trim() && !drop.thumbnailKey && !drop.routeId)) {
+      throw new PikPakServiceError("无法确认拖放目标，请在面板中勾选。");
+    }
+    let tree = await this.getTree(share, { fileId: drop.fileId, scopeId: drop.fileId ? scopeId : undefined, job });
+    let full = !drop.fileId;
+    // 局部缺封面时仍必须排除跨目录冲突。
+    if (drop.fileId && drop.thumbnailKey) {
+      const original = [...tree.files, ...tree.folders].find(entry => entry.id === drop.fileId);
+      if (!original) throw new PikPakServiceError("找不到拖放文件，请刷新后重新选择。");
+      if (!original.thumbnailKey) {
+        tree = await this.getTree(share, { job });
+        this.verifySelection(tree, [original.id], [directoryItem(original, original.parentId)], true);
+        full = true;
+      }
+    }
+    if (scopeId && drop.routeId && scopeId !== drop.routeId) {
+      throw new PikPakServiceError("分享页面已切换，请重新选择。");
+    }
+    const entry = matchPikPakItem(drop.nameHint, [...tree.folders, ...tree.files].map(e => directoryItem(e, e.parentId)), { ...drop, routeId: scopeId ?? drop.routeId });
+    if (!entry) throw new PikPakServiceError("无法唯一匹配目标，请打开对应目录并勾选原文件。");
+    if (entry.isDir && !full) {
+      tree = await this.getTree(share, { directory: entry.parentId, selected: new Set([entry.id]), recursive: true, job });
+      this.verifySelection(tree, [entry.id], [entry], true);
+    }
+    return { picked: entry, targets: this.selectTargets(tree, [entry.id], entry.parentId ?? "", entry.isDir) };
+  }
+
   private async download(
     parsed: NonNullable<ReturnType<typeof parsePikPakShareUrl>>,
     request: PikPakPageRequest,
@@ -403,22 +447,39 @@ export class PikPakDownloadService {
     const ids = this.normalizeIds(request.ids);
     if (ids === null) return { ok: false, error: "PikPak 文件选择无效或数量过多。" };
     const recursive = request.recursive !== false;
-    const scope = { directory: request.folderId, selected: new Set(ids), recursive };
+    const { job } = context;
+    if (request.drop !== undefined && (!request.drop || ids.length || request.expected || request.folderId !== undefined || auto)) {
+      throw new PikPakServiceError("无效的拖放请求。");
+    }
+    let picked: CloudPageFile | undefined;
+    const scope = { directory: request.folderId, selected: new Set(ids), recursive, job };
     const resolve = async (share: ShareContext) => {
+      if (request.drop) {
+        const resolved = await this.resolveDrop(share, request.drop, parsed.fileId, job);
+        if (picked && (picked.id !== resolved.picked.id || picked.parentId !== resolved.picked.parentId ||
+          picked.name !== resolved.picked.name || picked.isDir !== resolved.picked.isDir ||
+          picked.hash !== resolved.picked.hash || picked.size !== resolved.picked.size || picked.thumbnailKey !== resolved.picked.thumbnailKey)) {
+          throw new PikPakServiceError("登录后所选目标已变化，请重新选择。");
+        }
+        picked = resolved.picked;
+        return resolved.targets;
+      }
       const tree = await this.getTree(share, scope);
       this.verifySelection(tree, ids, request.expected, recursive);
       return this.resolveTargets(parsed, tree, ids, request.folderId, recursive);
     };
 
     let anonymousError: unknown;
+    job?.progress({ stage: "directory", done: 0 });
     let incompletePreview = false;
     try {
       const anonymous = await this.getShareContext(parsed, undefined, context);
       const targets = await resolve(anonymous);
-      const direct = await this.tryDirect(anonymous, targets, context.pageUrl);
-      if (direct) return this.send(direct, context);
+      const direct = await this.tryDirect(anonymous, targets, context.pageUrl, job);
+      if (direct) return this.send(direct, context, targets);
       incompletePreview = true;
     } catch (error) {
+      job?.signal.throwIfAborted();
       anonymousError = error;
       if (isAuthError(error)) incompletePreview = false;
       if (!shouldRetryWithLogin(error)) {
@@ -429,7 +490,8 @@ export class PikPakDownloadService {
       }
     }
 
-    const credentials = await this.readCredentials(context.tabId);
+    const credentials = await this.readCredentials(context.tabId, job?.signal);
+    job?.signal.throwIfAborted();
     if (!credentials.accessToken) {
       if (incompletePreview) {
         return {
@@ -453,20 +515,50 @@ export class PikPakDownloadService {
       throw error;
     }
 
+    const checkAccount = async () => {
+      job?.signal.throwIfAborted();
+      const current = await this.deps.readCredentials(context.tabId);
+      if (!current.accessToken || current.userId !== credentials.userId ||
+          (!credentials.userId && current.accessToken !== credentials.accessToken)) {
+        throw new PikPakServiceError("PikPak 登录账号已变化，请刷新后重新选择。");
+      }
+      job?.signal.throwIfAborted();
+    };
+    const consentKey = [context.tabId, parsed.shareId, parsed.fileId].join("|");
     const targets = await resolve(authenticated);
-    const direct = await this.tryDirect(authenticated, targets, context.pageUrl);
-    if (direct) return this.send(direct, context);
-
-    const requestedConsent = request.consent;
-    let consent: PikPakConsent = requestedConsent ?? normalizeConsent(await this.deps.getConsent());
-    if (requestedConsent) {
-      await this.deps.setConsent(requestedConsent);
-      consent = requestedConsent;
+    job?.signal.throwIfAborted();
+    // 授权仅可消费一次，绑定账号和原始选择。无用户 ID 时凭证变化也需重新确认。
+    const fingerprint = async () => {
+      const identity = credentials.userId ? ["user", credentials.userId] : ["session", credentials.accessToken];
+      const selected = targets.map(t => [t.id, t.parentId, t.name, t.size, t.hash, t.ancestorIds]);
+      const data = new TextEncoder().encode(JSON.stringify([identity, selected]));
+      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data))).join(".");
+    };
+    if (request.consent) {
+      const binding = this.prompts.get(consentKey);
+      this.prompts.delete(consentKey);
+      if (!binding || binding !== await fingerprint()) {
+        return { ok: false, error: "登录账号已变化或授权请求已失效，请重新选择。" };
+      }
     }
+    const direct = await this.tryDirect(authenticated, targets, context.pageUrl, job);
+    await checkAccount();
+    if (direct) return this.send(direct, context, targets, checkAccount);
+
+    job?.signal.throwIfAborted();
+    const requestedConsent = request.consent;
+    const consent = requestedConsent ?? normalizeConsent(await this.deps.getConsent());
+    job?.signal.throwIfAborted();
+    if (requestedConsent) await this.deps.setConsent(requestedConsent);
+    this.prompts.delete(consentKey);
     if (consent === "unknown") {
+      const binding = await fingerprint();
+      job?.signal.throwIfAborted();
+      addCacheKey(this.prompts, consentKey, binding, 64);
       return {
         ok: false,
         needsConsent: true,
+        ...(picked ? { picked } : {}),
         consent,
         incompletePreview: true,
         message: CONSENT_MESSAGE,
@@ -476,16 +568,17 @@ export class PikPakDownloadService {
       return {
         ok: false,
         needsConsent: true,
+        ...(picked ? { picked } : {}),
         consent,
         incompletePreview: true,
         message: "已记住不自动转存。可在网盘面板中重置该选择。",
       };
     }
 
-    const restored = await this.restoreAndResolve(authenticated, targets, context.pageUrl);
+    const restored = await this.restoreAndResolve(authenticated, targets, context.pageUrl, checkAccount, job);
     if (!restored.ok || !("items" in restored)) return restored;
     void auto;
-    return this.send(restored.items as CloudDownloadItem[], context);
+    return this.send(restored.items as CloudDownloadItem[], context, targets, checkAccount);
   }
 
   private normalizeIds(value: unknown): string[] | null {
@@ -516,6 +609,7 @@ export class PikPakDownloadService {
       const entry = current.get(before?.id);
       if (!entry || !remaining.delete(before.id) || before.name !== entry.name || before.isDir !== isPikPakFolder(entry)
         || (before.parentId !== undefined && before.parentId !== entry.parentId)
+        || (before.hash && before.hash !== entry.hash)
         || (before.thumbnailKey && before.thumbnailKey !== entry.thumbnailKey)
         || (!before.isDir && before.size > 0 && before.size !== entry.size)) throw mismatch;
     }
@@ -600,7 +694,13 @@ export class PikPakDownloadService {
     share: ShareContext,
     targets: ShareTreeFile[],
     pageUrl: string,
+    job?: DownloadJob,
   ): Promise<CloudDownloadItem[] | null> {
+    let checked = 0;
+    let details = 0;
+    let probing = 0;
+    const report = () => job?.progress({ stage: "verify", done: checked, total: targets.length, details, probing });
+    job?.progress({ stage: "verify", done: 0, total: targets.length });
     const output: Array<CloudDownloadItem | null> = new Array(targets.length).fill(null);
     let next = 0;
     let incomplete = false;
@@ -610,12 +710,18 @@ export class PikPakDownloadService {
         const index = next;
         next += 1;
         if (index >= targets.length || incomplete || hardError !== undefined) return;
+        job?.signal.throwIfAborted();
         const target = targets[index];
+        details++;
+        report();
         const info = await share.client.getShareFileInfo({
           shareId: share.shareId,
           fileId: target.id,
           passCodeToken: share.passCodeToken,
         });
+        details--;
+        probing++;
+        report();
         const expectedSize = this.verifyFileInfo(info, target.id, target.size, target.name, target.hash);
         const candidates = selectPikPakMediaCandidates(info)
           .filter((media) => media.isOriginal && isAllowedDownloadUrlForPage(pageUrl, media.url));
@@ -627,7 +733,7 @@ export class PikPakDownloadService {
         let targetNeedsLogin = false;
         let targetHardError: string | undefined;
         for (const media of candidates) {
-          const integrity = await this.deps.checkIntegrity(media.url, expectedSize, target.name);
+          const integrity = await this.deps.checkIntegrity(media.url, expectedSize, target.name, job?.signal);
           if (integrity.ok) {
             completed = { url: media.url, size: integrity.size ?? expectedSize };
             break;
@@ -646,6 +752,9 @@ export class PikPakDownloadService {
           }
           return;
         }
+        probing--;
+        checked++;
+        report();
         const split = splitRelativePath(target.relativePath);
         output[index] = {
           url: completed.url,
@@ -656,7 +765,11 @@ export class PikPakDownloadService {
         };
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
+    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker().catch(error => {
+      incomplete = true;
+      throw error;
+    })));
+    job?.signal.throwIfAborted();
     if (hardError !== undefined) throw new PikPakServiceError(`PikPak 媒体地址下载校验失败：${hardError}`);
     if (incomplete || output.some((entry) => entry === null)) return null;
     this.verifyDistinctContent(output as CloudDownloadItem[], targets);
@@ -679,10 +792,15 @@ export class PikPakDownloadService {
     share: ShareContext,
     targets: ShareTreeFile[],
     pageUrl: string,
+    checkAccount: () => Promise<void>,
+    job?: DownloadJob,
   ): Promise<{ ok: true; items: CloudDownloadItem[] } | PikPakPageResult> {
+    job?.signal.throwIfAborted();
+    job?.progress({ stage: "restore", done: 0, total: targets.length });
     const ownIdByShareId = new Map<string, string>();
     const pending: ShareTreeFile[] = [];
     for (const target of targets) {
+      job?.signal.throwIfAborted();
       const cached = share.accountId && this.restoredByAccount.get(this.restoredKey(share, target.id));
       if (!cached) {
         pending.push(target);
@@ -712,12 +830,15 @@ export class PikPakDownloadService {
       const before = group.files.some((file) => file.hash)
         ? new Set((await this.listDriveFiles(share.client)).map((entry) => entry.id))
         : undefined;
+      job?.signal.throwIfAborted();
+      await checkAccount();
       const trace = await share.client.restoreFiles({
         shareId: share.shareId,
         passCodeToken: share.passCodeToken,
         fileIds: group.files.map((file) => file.id),
         ancestorIds: group.ancestorIds,
       });
+      job?.signal.throwIfAborted();
       const missing = group.files.filter((file) => !validId(trace[file.id]));
       for (const file of group.files) {
         const ownId = trace[file.id];
@@ -731,6 +852,7 @@ export class PikPakDownloadService {
       }
       let matched = new Map<string, string>();
       for (let attempt = 0; attempt < 6 && matched.size < missing.length; attempt += 1) {
+        job?.signal.throwIfAborted();
         const after = await this.listDriveFiles(share.client);
         matched = this.matchNewDriveFiles(before, after, missing, new Set(ownIdByShareId.values()));
         if (matched.size === missing.length) break;
@@ -761,11 +883,16 @@ export class PikPakDownloadService {
       for (const target of targets) {
         const ownId = ownIdByShareId.get(target.id)!;
         if (readOnlyIds.has(ownId)) continue;
+        job?.signal.throwIfAborted();
         const info = await share.client.getOwnFile(ownId);
         this.verifyRestoredFile(info, ownId, target);
       }
-      const fluxDownId = await this.ensureFluxDownFolder(share.client);
+      job?.signal.throwIfAborted();
+      await checkAccount();
+      const fluxDownId = await this.ensureFluxDownFolder(share.client, checkAccount);
       for (let index = 0; index < movable.length; index += DOWNLOAD_CHUNK_SIZE) {
+        job?.signal.throwIfAborted();
+        await checkAccount();
         await share.client.moveFiles(movable.slice(index, index + DOWNLOAD_CHUNK_SIZE), fluxDownId);
       }
     }
@@ -773,7 +900,9 @@ export class PikPakDownloadService {
     const items: CloudDownloadItem[] = [];
     for (const target of targets) {
       const ownId = ownIdByShareId.get(target.id) || "";
-      const resolved = await this.resolveOwnMedia(share.client, ownId, target);
+      job?.signal.throwIfAborted();
+      job?.progress({ stage: "restore", done: items.length, total: targets.length, name: target.name });
+      const resolved = await this.resolveOwnMedia(share.client, ownId, target, job);
       if (!resolved || !isAllowedDownloadUrlForPage(pageUrl, resolved.url)) {
         return { ok: false, error: `PikPak 未返回可下载的完整文件地址：${target.name}` };
       }
@@ -816,13 +945,15 @@ export class PikPakDownloadService {
     client: PikPakClientLike,
     ownId: string,
     target: ShareTreeFile,
+    job?: DownloadJob,
   ): Promise<{ url: string; size?: number } | null> {
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const info = await client.getOwnFile(ownId);
       const size = this.verifyRestoredFile(info, ownId, target);
       const candidates = selectPikPakMediaCandidates(info).filter((media) => media.isOriginal);
       for (const media of candidates) {
-        const integrity = await this.deps.checkIntegrity(media.url, size, target.name);
+        job?.signal.throwIfAborted();
+        const integrity = await this.deps.checkIntegrity(media.url, size, target.name, job?.signal);
         if (integrity.ok) return { url: media.url, size: integrity.size ?? size };
       }
       if (attempt < 5) await this.deps.sleep(400);
@@ -830,7 +961,7 @@ export class PikPakDownloadService {
     return null;
   }
 
-  private async ensureFluxDownFolder(client: PikPakClientLike): Promise<string> {
+  private async ensureFluxDownFolder(client: PikPakClientLike, checkAccount: () => Promise<void>): Promise<string> {
     let pageToken = "";
     const seenTokens = new Set<string>();
     for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -842,6 +973,7 @@ export class PikPakDownloadService {
       if (seenTokens.has(pageToken)) throw new PikPakServiceError("PikPak 网盘根目录分页出现循环。");
       seenTokens.add(pageToken);
     }
+    await checkAccount();
     return (await client.createFolder("FluxDown")).id;
   }
 
@@ -931,7 +1063,8 @@ export class PikPakDownloadService {
 
   private async getTree(
     share: ShareContext,
-    { directory, selected, recursive, fileId, scopeId, listing }: {
+    { directory, selected, recursive, fileId, scopeId, listing, job }: {
+      job?: DownloadJob;
       listing?: PikPakRequestContext["listing"];
       directory?: string;
       selected?: ReadonlySet<string>;
@@ -945,6 +1078,7 @@ export class PikPakDownloadService {
     const visitedFolders = new Set<string>();
     let totalEntries = 0;
     const entryIds = new Set<string>();
+    let pages = 0;
     const lookup = directory ?? fileId;
     let deferredError: unknown;
 
@@ -965,6 +1099,7 @@ export class PikPakDownloadService {
       const inScope = directory !== undefined && (directory === parentId || ancestorIds.includes(directory));
       const stream = listing && directory === parentId;
       for (let page = 0; page < MAX_PAGES; page += 1) {
+        job?.signal.throwIfAborted();
         listing?.signal.throwIfAborted();
         let result: PikPakFolderPage;
         try {
@@ -980,6 +1115,7 @@ export class PikPakDownloadService {
           deferredError ??= error;
           return;
         }
+        job?.signal.throwIfAborted();
         listing?.signal.throwIfAborted();
         for (const entry of result.files) {
           totalEntries += 1;
@@ -1015,6 +1151,7 @@ export class PikPakDownloadService {
             });
           }
         }
+        job?.progress({ stage: "directory", done: ++pages });
         if (stream && listing) {
           listing.publish({
             first: page === 0, folderId: parentId, parentId: ancestorIds.at(-2) ?? "",
@@ -1090,8 +1227,9 @@ export class PikPakDownloadService {
     credentials: PikPakCredentials | undefined,
     context: PikPakRequestContext,
   ): Promise<ShareContext> {
+    context.job?.signal.throwIfAborted();
     context.listing?.signal.throwIfAborted();
-    const client = this.deps.createClient(credentials, context.listing?.signal);
+    const client = this.deps.createClient(credentials, context.listing?.signal ?? context.job?.signal);
     const info = await client.getShareInfo({
       shareId: parsed.shareId,
       passCode: parsed.passCode,
@@ -1106,8 +1244,9 @@ export class PikPakDownloadService {
     };
   }
 
-  private async readCredentials(tabId: number): Promise<PikPakCredentials> {
+  private async readCredentials(tabId: number, signal?: AbortSignal): Promise<PikPakCredentials> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      signal?.throwIfAborted();
       try {
         const credentials = await this.deps.readCredentials(tabId);
         if (credentials.accessToken) {
@@ -1119,6 +1258,7 @@ export class PikPakDownloadService {
       } catch {
         /* 页面尚未就绪时重试；错误中可能含页面信息，不记录。 */
       }
+      signal?.throwIfAborted();
       if (attempt < 2) await this.deps.sleep(500);
     }
     return {};
@@ -1127,26 +1267,64 @@ export class PikPakDownloadService {
   private async send(
     items: CloudDownloadItem[],
     context: PikPakRequestContext,
+    targets: ShareTreeFile[],
+    checkAccount?: () => Promise<void>,
   ): Promise<PikPakPageResult> {
     let sent = 0;
+    let pendingConfirmation = 0;
+    const { job } = context;
+    const rejected: CloudPageFile[] = [];
+    const stopped = (unknown = 0): PikPakPageResult => ({
+      ok: false, sent, failed, rejected, pendingConfirmation, uncertainCount: unknown, notSent: items.length - sent - failed - unknown,
+      deliveryUncertain: unknown > 0, cancelled: !!job?.signal.aborted,
+      error: unknown ? "送达状态未知，请核对 FluxDown 任务，避免重复提交。" : "已停止后续发送。",
+    });
     let failed = 0;
     let accepted = true;
     let message: string | undefined;
     for (let index = 0; index < items.length; index += DOWNLOAD_CHUNK_SIZE) {
+      if (job?.signal.aborted) return stopped();
+      job?.progress({ stage: "send", done: index, total: items.length });
+      if (job?.signal.aborted) return stopped();
+      if (checkAccount) {
+        try { await checkAccount(); } catch {
+          if (job?.signal.aborted) return stopped();
+          return { ...stopped(), error: "无法确认当前登录账号，已停止提交。" };
+        }
+      }
       const batch = items.slice(index, index + DOWNLOAD_CHUNK_SIZE);
       let result: CloudDownloadTaskResult;
       try {
-        result = await this.deps.download(batch, context);
+        const batchContext = job ? { ...context, job: {
+          signal: job.signal, beforeSend: checkAccount, progress: (p: PikPakProgress) => job.progress({ stage: "send", done: index + p.done, total: items.length }),
+        } } : context;
+        result = await this.deps.download(batch, batchContext);
       } catch {
         result = { success: false, sent: 0, failed: 0, deliveryUncertain: true };
       }
-      if (result.deliveryUncertain) {
-        return { ok: false, sent: sent + result.sent, failed: failed + result.failed, deliveryUncertain: true,
-          error: "当前批次送达状态未知，已停止后续发送。请核对 FluxDown 任务，避免重复提交。" };
+      const counts = result && [result.sent, result.failed, result.pendingConfirmation ?? 0, result.uncertainCount ?? 0];
+      if (!counts || typeof result.success !== "boolean" || counts.some(n => !Number.isInteger(n) || n < 0) ||
+          result.sent + result.failed + (result.uncertainCount ?? 0) > batch.length ||
+          (result.pendingConfirmation ?? 0) > result.sent ||
+          (result.deliveryUncertain && (result.uncertainCount === 0 || result.sent + result.failed >= batch.length)) ||
+          (!result.deliveryUncertain && result.uncertainCount) ||
+          (result.success && (result.sent !== batch.length || result.stopped || result.deliveryUncertain)) ||
+          (result.rejected !== undefined && (!Array.isArray(result.rejected) ||
+            result.rejected.length > result.failed || new Set(result.rejected).size !== result.rejected.length ||
+            result.rejected.some(i => !Number.isInteger(i) || i < 0 || i >= result.sent + result.failed)))) {
+        return stopped(batch.length);
       }
-      if (!result.success || result.sent !== batch.length) accepted = false;
+      pendingConfirmation += result.pendingConfirmation ?? 0;
       sent += result.sent;
-      failed += Math.max(result.failed, batch.length - result.sent);
+      failed += result.failed;
+      for (const offset of result.rejected ?? []) {
+        const target = targets[index + offset];
+        if (target && offset >= 0 && offset < batch.length) rejected.push(directoryItem(target, target.parentId));
+      }
+      if (result.deliveryUncertain) return stopped(result.uncertainCount ?? batch.length - result.sent - result.failed);
+      if (result.stopped) return { ...stopped(), ...(result.message ? { error: result.message } : {}) };
+      if (!result.success || result.sent !== batch.length) accepted = false;
+      failed += Math.max(0, batch.length - result.sent - result.failed);
       if (!message && result.message) message = result.message;
     }
     const ok = accepted && sent > 0 && sent === items.length && failed === 0;
@@ -1154,6 +1332,8 @@ export class PikPakDownloadService {
       ok,
       sent,
       failed,
+      ...(pendingConfirmation ? { pendingConfirmation } : {}),
+      ...(rejected.length ? { rejected } : {}),
       ...(message ? { message } : {}),
       ...(!ok && !message ? { error: "发送到 FluxDown 失败。" } : {}),
     };

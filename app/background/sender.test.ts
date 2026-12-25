@@ -1,10 +1,15 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createStorageArea } from "@/utils/storage-mock.test-util";
-import type { DownloadRequest } from "@/utils/native-messaging";
-import { extractCleanFilename } from "@/utils/filename";
+import type { ApiResponse, DownloadRequest } from "@/utils/native-messaging";
+import type { SendOutcome } from "./sender";
 
 const local = createStorageArea();
 const sync = createStorageArea();
+const download = mock(async (_options: unknown) => 1);
+const openTab = mock(async (_options: unknown) => ({}));
+const notification = mock((_title: string, _message: string) => {});
+// 观察发送层实际传给通知的文案，避免通知模块跨用例的 5 秒去重。
+mock.module("./notify", () => ({ notify: notification, sleep: async () => {} }));
 mock.module("wxt/browser", () => ({
   browser: {
     storage: { local, sync },
@@ -14,57 +19,60 @@ mock.module("wxt/browser", () => ({
     },
     cookies: { getAll: async () => [] },
     alarms: { get: async () => undefined, create: async () => {}, clear: async () => {} },
-    tabs: { create: async () => ({}) },
-    downloads: { download: async () => 1 },
-    notifications: { create: () => {} },
+    tabs: { create: openTab },
+    downloads: { download },
   },
 }));
 
 // 显式列出 download-dispatch 的全部导出：bun 的 mock.module 进程内共享，其它测试文件
 // （host-page-scripts.test.ts）也会替换它，所以不能依赖「真实模块」的导出。
 const dispatched: DownloadRequest[] = [];
+let reply: ApiResponse | Error;
 mock.module("@/utils/download-dispatch", () => ({
   checkFluxDownAvailable: async () => true,
   checkFluxDownAvailableWithRetry: async () => true,
   checkRemoteAvailable: async () => false,
   effectiveRemoteMode: async () => "off",
-  isUnreachableFailure: () => false,
-  isDeliveryUncertainFailure: (response: { success: boolean; message?: string }) =>
-    response.message?.startsWith("native_delivery_uncertain") === true,
+  isUnreachableFailure: ({ message }: ApiResponse) =>
+    ["native_messaging_unavailable", "postMessage failed", "timeout", "port disconnected", "app_not_running"]
+      .includes(message ?? "") || message?.startsWith("remote_unreachable") === true,
+  isDeliveryUncertainFailure: ({ message, data }: ApiResponse) =>
+    message?.startsWith("native_delivery_uncertain") === true ||
+    (data as { deliveryUncertain?: boolean })?.deliveryUncertain === true,
   sendBatchDownloadRequest: async () => ({ success: true, channel: "local" }),
   warmupNativeHost: () => {},
   sendDownloadRequest: async (request: DownloadRequest) => {
     dispatched.push(request);
-    return { success: true, channel: "local" };
+    if (reply instanceof Error) throw reply;
+    return reply;
   },
 }));
-// breaker / tasks 只在发送成败后做熔断与轮询登记，与去重接线无关；mock 掉可避免把
-// native-messaging 等被其它测试文件局部 mock 的模块拉进链接图。
+const markAppUp = mock(() => {});
+const probeAppReachable = mock(async () => false);
+const armPoll = mock((_channel?: string) => {});
 mock.module("./breaker", () => ({
   allowBypass: () => {},
   claimAppDownNotice: () => true,
   markAppDown: () => {},
-  markAppUp: () => {},
-  probeAppReachable: async () => true,
+  markAppUp,
+  probeAppReachable,
 }));
-mock.module("./tasks", () => ({ maybeArmTaskPollForChannel: () => {} }));
+mock.module("./tasks", () => ({ maybeArmTaskPollForChannel: armPoll }));
 
-// sender.ts 会直接调用 nmhListTasks 判断「引擎是否已经建好任务」（duplicate 命中时）。
-// 真实实现在测试进程里没有 connectNative，会抛错并污染失败/回退分支，导致去重断言失真。
+// 列表为空不能证明投递失败。记录调用，防止重新引入按文件名查本机任务的逻辑。
+const listTasks = mock(async () => ({ success: true, tasks: [] }));
 const realNativeMessaging = await import("@/utils/native-messaging");
 mock.module("@/utils/native-messaging", () => ({
   ...realNativeMessaging,
-  // 引擎侧「已建任务」校验要求 fileName 与 URL 推导出的名字一致、createdAt 在 15s 内；
-  // 返回空列表会被判定为引擎未建任务，进而走浏览器回退分支并让用例超时。
-  nmhListTasks: async () => ({
-    success: true,
-    tasks: [{ createdAt: Date.now() / 1000, fileName: extractCleanFilename(undefined, url) }],
-  }),
+  nmhListTasks: listTasks,
 }));
 
 // 必须先 mock 再加载被测模块（与 host-page-scripts.test.ts 同一约定），故此处动态导入。
-const { describeSendError, sendToFluxDown } = await import("./sender");
+const { addSendObserver, describeSendError, fallbackAfterSendFailure, sendToFluxDown } = await import("./sender");
+const observed: SendOutcome[] = [];
+addSendObserver((_input, outcome) => observed.push(outcome));
 const { requestRecordCache } = await import("./request-cache");
+const { getCachedSettings } = await import("./settings-cache");
 const { recordCapturedRequest } = await import("./request-record");
 const { setLocale } = await import("@/utils/i18n");
 
@@ -76,6 +84,9 @@ const post = (id: string) => recordCapturedRequest(requestRecordCache, url, "POS
 
 beforeEach(() => {
   url = `https://oa.example.com/api/export?case=${(seq += 1)}`;
+  reply = { success: true, channel: "local" };
+  for (const fn of [download, openTab, notification, markAppUp, probeAppReachable, armPoll, listTasks]) fn.mockClear();
+  observed.length = 0;
   dispatched.length = 0;
   requestRecordCache.clear();
 });
@@ -90,7 +101,6 @@ describe("sendToFluxDown 自动拦截去重接线", () => {
     expect(a.success && b.success).toBe(true);
   });
 
-  // 每次成功发送后 sender 会等 3s 再校验引擎任务，两次发送串行执行会超过默认 5s 超时。
   test("同 URL、不同 POST body 的两次自动拦截都要送达（不得静默丢弃第二个）", async () => {
     post("1");
     await sendToFluxDown({ url, origin: "intercept" });
@@ -99,7 +109,7 @@ describe("sendToFluxDown 自动拦截去重接线", () => {
     expect(second.success).toBe(true);
     expect(dispatched.map((r) => r.method)).toEqual(["POST", "POST"]);
     expect(dispatched.map((r) => r.body)).toEqual([form("1"), form("2")]);
-  }, 15000);
+  });
 
   test("同 URL、同 POST body 的重复自动拦截仍只送达一次", async () => {
     post("1");
@@ -114,7 +124,7 @@ describe("sendToFluxDown 自动拦截去重接线", () => {
     post("1");
     await sendToFluxDown({ url, origin: "intercept" });
     expect(dispatched.map((r) => r.method)).toEqual([undefined, "POST"]);
-  }, 15000);
+  });
 
   test("手动发送与带 channel 的发送不去重", async () => {
     await sendToFluxDown({ url });
@@ -122,6 +132,196 @@ describe("sendToFluxDown 自动拦截去重接线", () => {
     await sendToFluxDown({ url, origin: "intercept", channel: "local" });
     await sendToFluxDown({ url, origin: "intercept", channel: "local" });
     expect(dispatched).toHaveLength(4);
+  });
+});
+
+describe("普通网页自动拦截回执", () => {
+  const intercept = () => sendToFluxDown({ url, origin: "intercept", filename: "report.pdf" });
+  function expectNoRetry() {
+    expect(dispatched).toHaveLength(1);
+    expect(listTasks).not.toHaveBeenCalled();
+    expect(probeAppReachable).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    expect(openTab).not.toHaveBeenCalled();
+  }
+
+  for (const receipt of [{ taskId: "task-1" }, { data: { taskId: "task-1" } }]) {
+    test(`本机直接建任务，文件名与 URL 无关 ${JSON.stringify(receipt)}`, async () => {
+      reply = { success: true, channel: "local", ...receipt };
+      const result = await intercept();
+      expect(result).toMatchObject({ success: true, channel: "local", taskId: "task-1" });
+      expect(observed).toEqual([result]);
+      expect(markAppUp).toHaveBeenCalledTimes(1);
+      expect(armPoll).toHaveBeenCalledWith("local");
+      expectNoRetry();
+    });
+  }
+
+  test("确认框事务原样交给跟踪器，重复拦截不重复登记", async () => {
+    const data = { transactionIds: ["pending-1"] };
+    reply = { success: true, channel: "local", data };
+    const result = await intercept();
+    expect(await intercept()).toEqual(result);
+    expect(result).toMatchObject({ success: true, channel: "local", data });
+    expect(result.taskId).toBeUndefined();
+    expect(observed).toEqual([result]);
+    expectNoRetry();
+  });
+
+  for (const receipt of [
+    {}, { taskId: " " }, { data: { taskId: 42 } }, { taskId: "a", data: { taskId: "b" } },
+    { taskId: "https://example.invalid/?token=secret" },
+    { taskId: "a", data: { transactionIds: ["pending"] } },
+  ]) {
+    test(`本机已接收但无法确认建任务 ${JSON.stringify(receipt)}`, async () => {
+      reply = { success: true, channel: "local", ...receipt };
+      const result = await intercept();
+      expect(result.success).toBe(true);
+      expect(result.taskId).toBeUndefined();
+      expectNoRetry();
+    });
+  }
+
+  for (const channel of ["remote", undefined] as const) {
+    test(`实际通道 ${channel} 不认作本机任务，不启动本机轮询`, async () => {
+      reply = { success: true, channel, taskId: "not-local" };
+      const result = await intercept();
+      expect(result.success).toBe(true);
+      expect(result.channel).toBe(channel);
+      expect(result.taskId).toBeUndefined();
+      expect(markAppUp).not.toHaveBeenCalled();
+      expect(armPoll).not.toHaveBeenCalled();
+      expectNoRetry();
+    });
+  }
+
+  test("明确拒绝按设置回退，复用原 POST 请求体", async () => {
+    reply = { success: false, channel: "local", message: "queue full" };
+    post("123");
+    const result = await intercept();
+    expect(result.success).toBe(false);
+    expect(result.deliveryUncertain).toBeUndefined();
+    expect(download).not.toHaveBeenCalled();
+    await fallbackAfterSendFailure(url, "report.pdf");
+    expect(probeAppReachable).not.toHaveBeenCalled();
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(download.mock.calls[0][0]).toMatchObject({ url, filename: "report.pdf", method: "POST", body: "id=123" });
+  });
+
+  test("关闭拒绝回退后仅通知，明确拒绝不会阻止下次投递", async () => {
+    const settings = await getCachedSettings();
+    const previous = settings.fallbackOnReject;
+    settings.fallbackOnReject = false;
+    try {
+      reply = { success: false, channel: "local", message: "queue full" };
+      expect((await intercept()).success).toBe(false);
+      await fallbackAfterSendFailure(url);
+      expect(notification).toHaveBeenCalledTimes(1);
+      expectNoRetry();
+      reply = { success: true, channel: "local", taskId: "next" };
+      expect((await intercept()).taskId).toBe("next");
+      expect(dispatched).toHaveLength(2);
+    } finally {
+      settings.fallbackOnReject = previous;
+    }
+  });
+
+  test("本机无法建立连接且探活失败时仍可回退", async () => {
+    reply = { success: false, channel: "local", message: "native_messaging_unavailable" };
+    expect((await intercept()).success).toBe(false);
+    await fallbackAfterSendFailure(url);
+    expect(probeAppReachable).toHaveBeenCalledTimes(1);
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
+  test("没有失败回执不能仅凭探活离线重放", async () => {
+    await fallbackAfterSendFailure(url);
+    expect(probeAppReachable).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  for (const [reason, failure] of [
+    ["本机超时", { success: false, channel: "local", message: "native_delivery_uncertain_timeout" }],
+    ["本机断连", { success: false, channel: "local", message: "port disconnected" }],
+    ["结构化未确认", { success: false, channel: "local", message: "lost", data: { deliveryUncertain: true } }],
+    ["远端超时", { success: false, channel: "remote", message: "remote_unreachable: timeout" }],
+    ["远端非协议响应", { success: false, channel: "remote", message: "remote_bad_response: redirected" }],
+    ["网关超时", { success: false, channel: "remote", message: "HTTP 504" }],
+    ["失败却有任务 ID", { success: false, channel: "local", message: "failed", data: { taskId: "task" } }],
+    ["失败却有待确认事务", { success: false, channel: "local", message: "failed", data: { transactionIds: ["tx"] } }],
+    ["矛盾的送达标记", { success: true, channel: "local", data: { deliveryUncertain: true } }],
+    ["无失败原因", { success: false }],
+    ["通道未知", { success: false, message: "invalid reply" }],
+    ["发送异常", new Error("lost reply")],
+  ] as const) {
+    test(`${reason}，并发和短窗内的重复拦截都不重放`, async () => {
+      reply = failure;
+      const results = await Promise.all([intercept(), intercept()]);
+      results.push(await intercept());
+      for (const result of results) {
+        expect(result).toMatchObject({ success: false, deliveryUncertain: true });
+        await fallbackAfterSendFailure(url);
+      }
+      expectNoRetry();
+      expect(notification).toHaveBeenCalledTimes(1);
+    });
+    test(`手动发送同样返回 deliveryUncertain — ${reason}`, async () => {
+      reply = failure;
+      const result = await sendToFluxDown({ url, channel: "channel" in failure ? failure.channel : undefined });
+      expect(result).toMatchObject({ success: false, deliveryUncertain: true });
+      expectNoRetry();
+    });
+  }
+
+  test("手动发送由路由选中远端，超时标为未确认，鉴权拒绝仍是明确失败", async () => {
+    reply = { success: false, channel: "remote", message: "remote_unreachable: timeout" };
+    expect(await sendToFluxDown({ url })).toMatchObject({ success: false, channel: "remote", deliveryUncertain: true });
+    reply = { success: false, channel: "remote", message: "remote_auth_failed" };
+    const rejected = await sendToFluxDown({ url, channel: "remote" });
+    expect(rejected).toMatchObject(reply);
+    expect(rejected.deliveryUncertain).toBeUndefined();
+    await fallbackAfterSendFailure(url, undefined, false, "remote");
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  test("CloudItems 收到远端超时即停止，未确认项不进入可重试的拒绝列表", async () => {
+    const { downloadCloudItems } = await import("./downloads");
+    reply = { success: false, channel: "remote", message: "remote_unreachable: timeout" };
+    const items = ["first", "second"].map(name => ({ url: `https://d.pcs.baidu.com/file/${name}` }));
+    const result = await downloadCloudItems(items, 7, "https://pan.baidu.com/s/fixture", "remote");
+    expect(result).toMatchObject({ success: false, deliveryUncertain: true, sent: 0, failed: 0, rejected: [] });
+    expect(dispatched.map(request => request.url)).toEqual([items[0].url]);
+    expectNoRetry();
+  });
+
+  test("去重、失败与回退日志和通知不带签名链接", async () => {
+    url += "&token=PRIVATE_VALUE";
+    reply = { success: false, channel: "remote", message: `rejected ${url}` };
+    const info = spyOn(console, "info").mockImplementation(() => {});
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const results = await Promise.all([intercept(), intercept()]);
+      for (const result of results) {
+        expect(result.success).toBe(false);
+        await fallbackAfterSendFailure(url);
+      }
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(notification).toHaveBeenCalled();
+      expect(JSON.stringify([results, info.mock.calls, log.mock.calls, notification.mock.calls])).not.toContain("PRIVATE_VALUE");
+    } finally {
+      info.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  test("远端已接收但无文件名，通知只用主机名兜底", async () => {
+    reply = { success: true, channel: "remote" };
+    const result = await sendToFluxDown({ url: "https://oa.example.com/?token=PRIVATE_VALUE", origin: "intercept" });
+    expect(result.success).toBe(true);
+    expect(notification).toHaveBeenCalledTimes(1);
+    expect(notification.mock.calls[0][1]).toContain("oa.example.com");
+    expect(notification.mock.calls[0][1]).not.toContain("PRIVATE_VALUE");
+    expectNoRetry();
   });
 });
 

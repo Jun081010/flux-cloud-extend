@@ -1,5 +1,6 @@
 import type { CandidateRow, TabView } from "@/background/protocol";
-import { pikPakThumbnailKey } from "@/utils/pikpak";
+import { pikPakThumbnailKey, type PikPakHints } from "@/utils/pikpak";
+export { matchPikPakItem, type PikPakNameMatchable } from "@/utils/pikpak";
 import { isCloudSharePageUrl } from "@/utils/cloud-sites";
 import { isP2PLink } from "@/utils/link-protocols";
 import { bestCandidateVariant } from "@/utils/media-candidates";
@@ -471,50 +472,6 @@ export function isPikPakShareDocument(doc: Document = document): boolean {
   } catch {
     return false;
   }
-}
-
-export interface PikPakNameMatchable {
-  id: string;
-  name: string;
-  parentId?: string;
-  thumbnailKey?: string;
-  isDir?: boolean;
-}
-
-interface PikPakHints {
-  fileId?: string;
-  parentId?: string;
-  thumbnailKey?: string;
-  routeId?: string;
-}
-
-/** 只在本次快照中求交集。失效 ID、冲突线索和同名多候选都不能猜。 */
-export function matchPikPakItem<T extends PikPakNameMatchable>(
-  nameHint: string | null,
-  items: readonly T[],
-  hints: PikPakHints = {},
-): T | null {
-  let pool = items;
-  const route = hints.routeId ? items.find((item) => item.id === hints.routeId) : undefined;
-  if (hints.routeId && !route) return null;
-  if (route?.isDir) pool = pool.filter((item) => item.parentId === route.id);
-  else if (route) pool = [route];
-  if (hints.parentId !== undefined) pool = pool.filter((item) => item.parentId === hints.parentId);
-  if (hints.fileId) pool = pool.filter((item) => item.id === hints.fileId);
-  const cover = hints.thumbnailKey;
-  const knownCover = cover && items.some((item) => item.thumbnailKey === cover);
-  // 有可比的封面元数据时，旧卡片不能靠重名匹配到新文件。
-  if (cover && !knownCover && pool.some((item) => item.thumbnailKey)) return null;
-  if (knownCover) pool = pool.filter((item) => item.thumbnailKey === cover);
-  const name = nameHint?.trim();
-  if (name) {
-    pool = pool.filter((item) => item.name.trim() === name);
-    if (!hints.fileId && !route && hints.parentId === undefined && !knownCover
-      && pool.some(item => item.parentId)) return null;
-  } else if (!hints.fileId && !knownCover && (route ? route.isDir : items.length !== 1 || items[0].isDir)) {
-    return null;
-  }
-  return pool.length === 1 ? pool[0] : null;
 }
 
 const PIKPAK_FILE_NAME_PATTERN = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts|mp3|m4a|flac|wav|ape|ogg|pdf|docx?|xlsx?|pptx?|txt|epub|mobi|zip|rar|7z|tar|gz|iso|apk|exe|msi)(?:\s|$)/i;

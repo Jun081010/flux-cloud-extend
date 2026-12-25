@@ -247,6 +247,8 @@ export interface HostStatus {
 export type SendChannel = "local" | "remote";
 
 export interface SendResult {
+  batch?: { total: number; sent: number; failed: number };
+  deliveryUncertain?: boolean;
   success: boolean;
   message?: string;
   channel?: SendChannel;
@@ -460,6 +462,11 @@ export interface CloudDownloadRequestPayload {
 }
 
 export interface CloudDownloadTaskResult {
+  pendingConfirmation?: number;
+  /** 索引相对本批次，只有确切的失败回执才允许单项重试。 */
+  rejected?: number[];
+  stopped?: boolean;
+  uncertainCount?: number;
   success: boolean;
   deliveryUncertain?: boolean;
   sent: number;
@@ -480,6 +487,7 @@ export interface CloudPageRequest {
 }
 
 export interface CloudPageFile {
+  hash?: string;
   /** PikPak 快照中的直接父目录和封面标识，不携带签名参数。 */
   parentId?: string;
   thumbnailKey?: string;
@@ -517,7 +525,21 @@ export type PikPakPageOp =
   | "auto"
   | "consent-reset";
 
+export const PIKPAK_JOB_PORT = "pikpak-download";
+export interface PikPakProgress {
+  stage: "directory" | "verify" | "restore" | "send";
+  done: number;
+  total?: number;
+  details?: number;
+  probing?: number;
+  name?: string;
+}
+export type PikPakJobMessage =
+  | { type: "progress"; progress: PikPakProgress }
+  | { type: "end"; result: PikPakPageResult };
+
 export interface PikPakPageRequest {
+  drop?: import("@/utils/pikpak").PikPakHints & { nameHint: string | null };
   op: PikPakPageOp;
   folderId?: string;
   ids?: string[];
@@ -528,6 +550,12 @@ export interface PikPakPageRequest {
 }
 
 export interface PikPakPageResult {
+  pendingConfirmation?: number;
+  cancelled?: boolean;
+  notSent?: number;
+  uncertainCount?: number;
+  rejected?: CloudPageFile[];
+  picked?: CloudPageFile;
   ok: boolean;
   deliveryUncertain?: boolean;
   items?: CloudPageFile[];

@@ -167,9 +167,9 @@ export function pikPakCreateClient(
   return lazyClient;
 }
 
-async function checkIntegrity(url: string, size?: number, expectedFilename?: string): Promise<PikPakIntegrityResult> {
+async function checkIntegrity(url: string, size?: number, expectedFilename?: string, signal?: AbortSignal): Promise<PikPakIntegrityResult> {
   const { checkPikPakMediaIntegrity } = await import("@/utils/pikpak");
-  const result = await checkPikPakMediaIntegrity(url, { size, expectedFilename });
+  const result = await checkPikPakMediaIntegrity(url, { size, expectedFilename, signal });
   return result.ok
     ? { ok: true, size: result.size }
     : {
@@ -205,6 +205,7 @@ export async function handlePikPakPageCore(
   request: unknown,
   sender: Sender,
   listing?: PikPakRequestContext["listing"],
+  job?: PikPakRequestContext["job"],
 ): Promise<PikPakPageResult> {
   const page = senderPikPakPage(sender);
   if (!page.ok) return { ok: false, error: page.error };
@@ -212,6 +213,7 @@ export async function handlePikPakPageCore(
     tabId: page.tabId,
     pageUrl: page.pageUrl,
     listing,
+    job,
   });
 }
 

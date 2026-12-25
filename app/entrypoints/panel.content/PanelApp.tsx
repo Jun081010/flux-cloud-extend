@@ -2,7 +2,8 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { browser } from "wxt/browser";
-import { PIKPAK_LIST_PORT, type CloudPageFile, type PikPakPageRequest, type PikPakPageResult, type TabView } from "@/background/protocol";
+import { startJob, progressLabel, receiptLabel } from "./pikpak-job";
+import { PIKPAK_JOB_PORT, PIKPAK_LIST_PORT, type CloudPageFile, type PikPakPageRequest, type PikPakPageResult, type TabView } from "@/background/protocol";
 import type { PageConfig } from "@/page/bridge";
 import { mediaElementKey } from "@/page/media-keys";
 import { saveSiteProfile, DEFAULT_SITE_PROFILE } from "@/utils/site-profiles";
@@ -208,6 +209,22 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   const cloudHintShown = useRef(false);
   const cloudLoaded = useRef(false);
   const pikpakBusy = useRef(false);
+  const activeJob = useRef<ReturnType<typeof startJob> | null>(null);
+  const [jobLabel, setJobLabel] = useState("");
+  const [stopping, setStopping] = useState(false);
+  const [retryFiles, setRetryFiles] = useState<CloudPageFile[]>([]);
+  const stopJob = () => {
+    setStopping(true);
+    activeJob.current?.stop();
+  };
+  useEffect(() => {
+    const stop = () => activeJob.current?.stop();
+    window.addEventListener("pagehide", stop);
+    return () => {
+      window.removeEventListener("pagehide", stop);
+      stop();
+    };
+  }, []);
   const cancelListing = useRef<(() => void) | null>(null);
   const requestedFolder = useRef<string | undefined>(undefined);
   const [directoryComplete, setDirectoryComplete] = useState(false);
@@ -446,19 +463,43 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     setPikpakDownloading(true);
     setPikpakOutcome(null);
     setPikpakPending(null);
-    const result = await pikpakPageRequest(request);
+    setRetryFiles([]);
+    setStopping(false);
+    setJobLabel("正在读取分享目录");
+    const job = startJob(() => browser.runtime.connect({ name: PIKPAK_JOB_PORT }), request, p => {
+      if (location.href !== startUrl) activeJob.current?.stop();
+      else setJobLabel(progressLabel(p));
+    });
+    activeJob.current = job;
+    const result = await job.result;
+    if (activeJob.current !== job) return null;
+    activeJob.current = null;
+    setJobLabel("");
     pikpakBusy.current = false;
     setPikpakDownloading(false);
     if (location.href !== startUrl) return null;
+    if (request.ids && (result.ok || result.sent || result.deliveryUncertain)) {
+      const submitted = new Set(request.ids);
+      setPikpakSelected(previous => previous.filter(id => !submitted.has(id)));
+    }
     if (result?.ok) {
       setPikpakOutcome({
         kind: "info",
-        text: t("panel.pikpakResult", { sent: String(result.sent ?? 0), failed: String(result.failed ?? 0) }),
+        text: result.pendingConfirmation ? receiptLabel(result) : t("panel.pikpakResult", { sent: String(result.sent ?? 0), failed: String(result.failed ?? 0) }),
       });
       setPikpakPending(null);
       if ((result.sent ?? 0) > 0) showToast(t("list.sent"), "success");
       if (request.op === "auto") await clearPikPakAutoMarker();
       return result;
+    }
+    if (result.picked) {
+      const file = result.picked;
+      request = { op: "download", folderId: file.parentId ?? "", ids: [file.id], expected: [file], recursive: file.isDir };
+    }
+    const rejected = result.rejected;
+    if (!result.deliveryUncertain && rejected?.length &&
+        rejected.every(f => !f.isDir && f.parentId === rejected[0].parentId)) {
+      setRetryFiles(rejected);
     }
     if (result?.needsConsent && result.consent === "deny") {
       setPikpakPending(request.consent ? { ...request, consent: undefined } : request);
@@ -489,8 +530,8 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     } else {
       setPikpakOutcome({
         kind: "info",
-        text: result?.sent
-          ? t("panel.pikpakResult", { sent: String(result.sent), failed: String(result.failed ?? 0) })
+        text: result?.sent !== undefined
+          ? receiptLabel(result)
             + " " + (result.message || result.error || "")
           : result?.message || result?.error || t("panel.cloudLoadFailed"),
       });
@@ -552,6 +593,12 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
     const sync = () => {
       if (pikpakLocation.current === location.href) return;
       pikpakLocation.current = location.href;
+      activeJob.current?.stop();
+      activeJob.current = null;
+      pikpakBusy.current = false;
+      setPikpakDownloading(false);
+      setJobLabel("");
+      setRetryFiles([]);
       stopListing();
       setDirectoryComplete(false);
       setCloudItems([]);
@@ -574,6 +621,7 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
   // 每次打开 PikPak 面板都按当前页面刷新，其余站点保留原有行为。
   useEffect(() => {
     if (!open || !cloudBrowsable || (!pikpakShare && cloudLoaded.current)) return;
+    if (pikpakShare && activeJob.current && directoryComplete) return;
     cloudLoaded.current = true;
     void loadCloudDir("list");
     if (isPikPakPage) return stopListing;
@@ -764,43 +812,11 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
         return false;
       }
       const startUrl = location.href;
-      pikpakBusy.current = true;
-      let snapshot = await (target.fileId
-        ? pikpakPageRequest({ op: "snapshot", ids: [target.fileId] })
-        : sendAction<"pikpakSnapshot">({ action: "pikpakSnapshot" }))
-        .catch((error) => ({ ok: false, error: normalizeCloudError(error) } as PikPakPageResult));
-      // 局部列表中缺封面时不能忽略另一目录中真实存在的冲突封面。
-      if (location.href === startUrl && snapshot?.ok && target.fileId && target.thumbnailKey
-        && !snapshot.items?.find(item => item.id === target.fileId)?.thumbnailKey) {
-        snapshot = await pikpakPageRequest({ op: "snapshot" });
-      }
-      pikpakBusy.current = false;
-      if (location.href !== startUrl) return false;
-      if (!snapshot?.ok) {
-        setPikpakPending(null);
-        setPikpakOutcome({
-          kind: snapshot?.needsLogin ? "login" : "info",
-          text: snapshot?.needsLogin ? t("panel.pikpakNeedsLoginDetail")
-            : snapshot?.error || t("float.pikpakSnapshotFailed"),
-        });
-        setOpen(true);
-        return false;
-      }
-      const item = matchPikPakItem(target.nameHint, snapshot.items ?? [], target);
-      if (!item) {
-        setPikpakPending(null);
-        setPikpakOutcome({ kind: "info", text: t("float.pikpakItemMissing") });
-        setOpen(true);
-        return false;
-      }
+      const { fileId, parentId, nameHint, thumbnailKey, routeId } = target;
       const result = await runPikPakDownload({
-        op: "download",
-        folderId: item.parentId,
-        ids: [item.id],
-        expected: [item],
-        recursive: item.isDir,
+        op: "download", drop: { fileId, parentId, nameHint, thumbnailKey, routeId },
       });
-      if (!result?.ok) setOpen(true);
+      if (!result?.ok && location.href === startUrl && !result?.cancelled) setOpen(true);
       return !!result?.ok && (result.sent ?? 0) > 0;
     }
     if (target.kind === "file") return sendUrls(target.url);
@@ -1045,7 +1061,12 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
 
   return (
     <>
+      {visible && !open && jobLabel && (
+        <button key="pikpak-progress" type="button" class="fd-job-badge" style={{ top: dotTop + 4, [side]: 54 }}
+          onClick={() => setOpen(true)}>{stopping ? "正在停止…" : jobLabel}</button>
+      )}
       {visible ? <button
+        key="download-dot"
         ref={dotRef}
         type="button"
         class={`fluxdown-dot ${side}${open ? " active" : ""}${dragLeft !== null ? " dragging" : ""}${dropFeedback ? " can-drop" : ""}`}
@@ -1184,9 +1205,21 @@ export function PanelApp(props: { host: HTMLElement }): JSX.Element | null {
                   )}
                 </div>
               ) : null}
+              {isPikPakPage && jobLabel && (
+                <div class="fd-cloud-status fd-cloud-progress fd-job">
+                  <span role="status">{stopping ? "正在停止，等待当前操作回执…" : jobLabel}</span>
+                  <button type="button" disabled={stopping} onClick={stopJob}>停止</button>
+                </div>
+              )}
               {isPikPakPage && pikpakOutcome ? (
-                <div class={`fd-cloud-status${pikpakOutcome.kind === "consent" || pikpakOutcome.kind === "denied" ? " fd-pikpak-consent" : " fd-pikpak-info"}`}>
-                  <span>{pikpakOutcome.text}</span>
+                <div class={`fd-cloud-status${retryFiles.length || pikpakOutcome.kind === "consent" || pikpakOutcome.kind === "denied" ? " fd-pikpak-consent" : " fd-pikpak-info"}`}>
+                  <span role="status">{pikpakOutcome.text}</span>
+                  {retryFiles.length > 0 && (
+                    <button type="button" disabled={pikpakDownloading} onClick={() => void runPikPakDownload({
+                      op: "download", folderId: retryFiles[0].parentId ?? "", ids: retryFiles.map(f => f.id),
+                      expected: retryFiles, recursive: false,
+                    })}>仅重试失败的 {retryFiles.length} 项</button>
+                  )}
                   {pikpakOutcome.kind === "consent" && pikpakPending ? (
                     <>
                       <button
