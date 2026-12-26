@@ -1,30 +1,22 @@
 # 项目状态（FluxDown 云盘下载拦截扩展）
 
-最后更新：2026-12-25 · 已发布版本 **0.1.73** · 仓库 https://github.com/Jun081010/flux-cloud-extend
+最后更新于 2026-12-26 · 版本 **0.2.0** · [仓库](https://github.com/Jun081010/flux-cloud-extend)
 
-这份文件是交接用的「现在到哪了」：已完成的能力、已知缺陷、架构关键点、取证方式、待办。
-设计与契约细节见 `PROJECT.md`，使用者文档见 `README.md`。
+[安装和使用](README.md) · [架构与开源借鉴](ARCHITECTURE.md) · [项目契约](PROJECT.md)
 
 ## 一、当前状态
 
-| 项 | 值 |
+| 项目 | 记录 |
 | --- | --- |
-| 发布版本 | 已将 `f4f8c14`（0.1.73）推送到 `main`。[v0.1.73 · PikPak 拖拽提速与任务回执](https://github.com/Jun081010/flux-cloud-extend/releases/latest) 沿用标签 `v0.1.51`。当前共 40 个附件，包含本版 [安装包](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.73.zip) 和 [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.73.zip.sha256)。 |
-| 分享包 SHA256 | `FluxDown-Cloud-Extension-0.1.73.zip` · `819a32a75f21fa6ded5c2d21d5599626e30bc83c0180d423ca6a59c3d1be09c8` |
-| 扩展版本 | 0.1.73，包版本、LinkSwift 构建标识、Edge 与 Chrome 两份 manifest 一致。 |
-| 自动验证 | `f4f8c14` 的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51773053548) 与 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51773053521) 均通过。GitHub 回读的 ZIP（62,817,999 字节）与校验文件（103 字节）的大小、SHA256 均与本地一致。 |
-| 本地验证 | Windows，Node 26.13.0，Bun 1.4.5。Bun 1,031 通过，缺引擎共享夹具跳过 1 项。Node 106 项通过，含 PikPak 服务 53 项。类型检查、LinkSwift、百度页面桥通过。独立对抗检查 29 项和异常回执 7 项复测通过。 |
-| 浏览器验证 | 隔离 Edge 使用模拟接口验证了双击防重、收起后继续、停止、送达未知和单项重试。三份视频夹具与原件逐字节一致，均保留 H.264 视频和 AAC 音轨。真实单视频分享已验证列表、拖拽和原件范围探测，使用测试接收端。真实多文件分享、登录转存和桌面端整文件下载仍待验证。 |
-| 构建 | Edge、Chrome 构建成功，ZIP 内两套扩展各 45 个文件均与本地构建逐一比对。 |
-| 分发形态 | 绿色包：扩展 + 内置 FFmpeg + 桥脚本 + `一键安装.cmd` / `一键卸载.cmd` |
-
-本地目录（本机）：
-
-| 用途 | 路径 |
-| --- | --- |
-| Codex 工作区 / 分享包归档 | `D:\fluxdown-cloud-extenstion`（0.1.41–0.1.53 分享包与状态文档） |
-| 源码 | `D:\fluxdown-cloud-extenstion\source`（非 git 仓库；`E:\codex\fluxdown-cloud-extension` 为迁移前旧副本，仅作备份） |
-| 临时克隆 | `E:\codex\tmp\flux-cloud-extend-push-*\repo`（`main` 镜像，仅用于提交/推送） |
+| 发布 | [v0.2.0 · 嗅探与下载架构重构](https://github.com/Jun081010/flux-cloud-extend/releases/tag/v0.2.0) · [对应源码](https://github.com/Jun081010/flux-cloud-extend/tree/v0.2.0) · [旧版回退](https://github.com/Jun081010/flux-cloud-extend/releases/tag/v0.1.51) |
+| 分发 | [Windows 安装包](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.2.0/FluxDown-Cloud-Extension-0.2.0.zip) · [校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.2.0/FluxDown-Cloud-Extension-0.2.0.zip.sha256) |
+| ZIP | 62,841,342 字节，SHA256 为 `b5710d298bdf8ee7825964c8b217a77ac2ac4b0267b621d85769a9df692129a0` |
+| 构建 | Edge、Chrome 两份 manifest 和 LinkSwift 标识均为 0.2.0。ZIP 中两套扩展各 45 个文件均已逐一校验。包含 FFmpeg、下载桥及一键安装、卸载脚本。 |
+| 本地验证 | 类型检查通过。Bun 1,140 通过，缺少引擎共享的 content_disposition 用例表，跳过 1 项。Node 139 通过，含 24 项跨模块投递测试。LinkSwift 和百度页面桥通过。 |
+| 大目录 | 1,201 项模拟目录读取 13 页。拖放及面板选中单项时各核验 1 个原件。第二页失败时未发送，整批成功时先核完 1,201 项再分批提交。 |
+| 浏览器 | 隔离 Edge 以模拟接口检查双击、收起、停止、未知回执、仅重试失败项、三种布局和无封面选择。三份模拟视频保留 H.264 和 AAC，文件哈希与原件一致。真实单视频分享仅验证列表、拖放及原件探测，使用测试接收端。 |
+| 待验证 | 真实多视频大目录、登录转存和桌面端整文件下载。所有导航信号均缺失时，轮询间隔内快速离开又返回同一地址仍可能无法识别。 |
+| 远程检查 | 参见 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/workflows/ci.yml) 和 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/workflows/codeql.yml)，按发布标签指向的提交核对。 |
 
 ## 二、版本时间线
 
@@ -62,6 +54,7 @@
 | 0.1.71 | 12-24 | PikPak 补充无 ID 卡片定位，拦截推荐图和冲突标题。提交前重新核对目录、文件身份、转存映射和视频响应。下载桥送达状态不明时停止后续批次。 |
 | 0.1.72 | 12-24 | PikPak 目录分批显示、超时保留已读条目，增加停止、重试、搜索、筛选、排序、连续选择、整目录确认和拖拽提示。可检测连接并打开独立任务和诊断页。 |
 | 0.1.73 | 12-25 | PikPak 拖放合并目标核对，1,201 项单层夹具从 26 次分页降至 13 次。下载可看进度、收起和停止。补充账号切换保护，明确失败可单独重试，未知回执防重复投递。 |
+| 0.2.0 | 12-26 | 拆分网盘服务与面板任务，共享原件校验并发，发送前核对有效期和身份。统一响应嗅探与回执判定，拖放文件夹需要 ID 和名称，增加架构与跨模块回归检查。 |
 
 ## 三、已完成能力
 
@@ -145,7 +138,7 @@ FluxDown 桌面端（任务队列 / 下载 / 调用 FFmpeg 合并音视频）
 | 9 | X 首页报 `port disconnected`、时间线里未打开帖子的视频 / 高清图片 / 文件发现不到、嗅探到一定数量后不再更新 | 0.1.63 把 X 专用时间线 / 内联 JSON 提取接入 fetch/XHR 嗅探与页面脚本扫描；X 图片统一升级到 `name=orig`；跳过 `.m4s` 与 X 初始化段；DOM 与 API / 内联 / Performance 使用独立配额，触顶不再断开 MutationObserver；`ping` 断连后换新连接重试一次 | 需重载扩展并刷新 X 页面后复测；若仍报错，先看诊断页的连接事件与扩展错误日志 |
 | 10 | 下载请求可能已送达 FluxDown 但未收到确认时，自动回退导致重复下载；界面直接显示 `port disconnected` 等底层英文错误 | 0.1.63 将 `port disconnected` / `timeout` / `app_not_running` 归类为「送达不确定」，只通知用户，不自动重发、不改投远程、不回退浏览器；0.1.64 在面板 `normalizeUserFacingError` 与全局 `showToast` 两层把这类底层错误统一翻成可操作中文 | 看到该提示时先到 FluxDown 任务列表确认是否已有任务，再决定是否手动重试 |
 | 11 | 小球拖到 X 视频缩略图 / 预览图 / 多视频卡片时，无法直接下载或嗅探（只能下载静帧或提示无效落点） | 0.1.66：`<button>` 点击层不再屏蔽缩略图命中；支持 `<img>`、CSS `background-image`、`video[poster]` 与卡片内唯一 `<video>`；卡片内文件直链优先；图片落点先按 `mediaId`/URL 匹配视频候选并走 `downloadCandidate` 保留音频轨；`allowFallback=false` 且 X 封面 mediaId 不匹配时不误下其它视频 | 重载当前扩展并刷新 X 页面后，用 `Shift + 拖动` 拉内核小球拖到视频封面：应发送完整视频（含音频）而非静帧；多视频网格拖 A 卡片只能下 A |
-| 12 | PikPak 未播放时选择原件 | 0.1.73 通过真实单视频分享页的原件探测及模拟大目录测试。 | 真实多视频大目录、转存、桌面端接收、整文件字节数和音轨仍待验证。 |
+| 12 | PikPak 未播放时选择原件 | 0.2.0 通过单视频分享页原件探测、模拟大目录和无封面多视频选择。 | 待实测真实多视频目录、转存及桌面端完整接收。 |
 
 ### 6.2 设计边界（不计划绕过）
 

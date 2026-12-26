@@ -112,10 +112,11 @@ setPikPakAdapterDownload(async (items, context) => {
   const { job } = context;
   return downloadCloudItems(items, context.tabId, context.pageUrl, undefined, job && {
     ...job,
-    async beforeSend() {
-      await job.beforeSend?.();
+    async beforeSend(offset: number) {
+      const fresh = await job.beforeSend?.(offset);
       const tab = await browser.tabs.get(context.tabId);
       if (tab.url !== context.pageUrl) throw new Error("PikPak 分享页面已切换。");
+      return fresh;
     },
   });
 });

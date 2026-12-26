@@ -38,6 +38,7 @@
  */
 
 import * as nmh from "./native-messaging";
+import { aggregateBatchResponses, readDeliveryReceipt } from "./delivery-receipt";
 import {
   getCachedSettings,
   peekCachedSettings,
@@ -62,19 +63,11 @@ import {
   androidSendDownloadRequest,
 } from "@/background/android-handoff";
 
+export { isUnreachableFailure } from "./delivery-receipt";
+
 // ──────────────────────────────────────────────────────────────
 // 本机通道：桌面 = NMH；Android（浏览器没有 Native Messaging）= Intent 唤起 FluxDown App。
 // ──────────────────────────────────────────────────────────────
-
-async function localSend(request: DownloadRequest): Promise<ApiResponse> {
-  return (await isAndroidPlatform()) ? androidSendDownloadRequest(request) : nmh.nmhSendDownloadRequest(request);
-}
-
-async function localSendBatch(items: BatchDownloadItem[]): Promise<ApiResponse> {
-  return (await isAndroidPlatform())
-    ? androidSendBatchDownloadRequest(items)
-    : nmh.nmhSendBatchDownloadRequest(items);
-}
 
 /** Android 的 Intent 通道无法探测 App 是否安装，视为始终可投递。 */
 async function localAvailable(withRetry: boolean): Promise<boolean> {
@@ -82,64 +75,9 @@ async function localAvailable(withRetry: boolean): Promise<boolean> {
   return withRetry ? nmh.nmhCheckFluxDownAvailableWithRetry() : nmh.nmhCheckFluxDownAvailable();
 }
 
-/** fallback 模式下本机结果是否应改投远程：本机不可达，或 Android Intent 承载不了该请求。 */
-function shouldTryRemote(response: ApiResponse): boolean {
-  if (response.success !== false || isDeliveryUncertainFailure(response)) return false;
-  return (
-    response.message === "native_messaging_unavailable" ||
-    response.message === "postMessage failed" ||
-    (response.message !== undefined && ANDROID_UNSUPPORTED_MESSAGES.has(response.message))
-  );
-}
-
-/**
- * 请求可能已经送达 FluxDown，只是扩展没有收到确认。此时既不能自动重发，
- * 也不能改投远程或浏览器，否则会产生重复下载。
- */
+/** 下载回执是否未确认。连接探测的不可达状态由 isUnreachableFailure 单独报告。 */
 export function isDeliveryUncertainFailure(response: ApiResponse): boolean {
-  if (!response.success && response.message && nmh.isDeliveryUncertainMessage(response.message)) {
-    return true;
-  }
-  const data = response.data;
-  return (
-    data !== null &&
-    typeof data === "object" &&
-    "deliveryUncertain" in data &&
-    (data as { deliveryUncertain?: unknown }).deliveryUncertain === true
-  );
-}
-
-// NMH 侧代表"不可达"（连接层/瞬态失败）而非 App 业务拒绝的 message 集合，
-// 与 nmh-shared.ts 的连接层失败（SharedFailure）及中继应答的 app_not_running 一一对应。
-// 连接故障并不证明请求未写入，下载改投由 shouldTryRemote 单独判断。
-const NMH_UNREACHABLE_MESSAGES = new Set<string>([
-  "native_messaging_unavailable", // connectNative() 不可用/抛异常
-  "timeout", // 请求超时无响应
-  "port disconnected", // NMH 进程连接中断
-  "postMessage failed", // 端口写入失败
-  "app_not_running", // NMH 明确回报 App 未运行
-]);
-
-function isNmhUnreachable(response: ApiResponse): boolean {
-  return (
-    !response.success &&
-    typeof response.message === "string" &&
-    NMH_UNREACHABLE_MESSAGES.has(response.message)
-  );
-}
-
-/**
- * 失败是否属于「不可达/超时」（请求可能已送达、也可能没送达），而非 App/远端的
- * 明确业务拒绝。上层据此决定回退前是否需要保守探活以防双下载。
- */
-export function isUnreachableFailure(response: ApiResponse): boolean {
-  if (isDeliveryUncertainFailure(response)) return false;
-  return (
-    isNmhUnreachable(response) ||
-    (!response.success &&
-      typeof response.message === "string" &&
-      response.message.startsWith("remote_unreachable"))
-  );
+  return readDeliveryReceipt(response, response.channel ?? "local", response.batch?.total).kind === "uncertain";
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -160,11 +98,6 @@ interface RoutingConfig {
   remote: RemoteServerConfig;
 }
 
-/** 给路由结果盖上实际处理通道的戳（供上层按通道分流通知等行为） */
-function stamp(response: ApiResponse, channel: "local" | "remote"): ApiResponse {
-  return { ...response, channel };
-}
-
 function remoteConfigOf(settings: FluxDownSettings): RemoteServerConfig {
   return {
     remoteUrl: settings.remoteUrl?.trim() ?? "",
@@ -175,10 +108,7 @@ function remoteConfigOf(settings: FluxDownSettings): RemoteServerConfig {
 function toRoutingConfig(settings: FluxDownSettings): RoutingConfig {
   return {
     mode: settings.remoteVerified ? settings.remoteMode : "off",
-    remote: {
-      remoteUrl: settings.remoteUrl?.trim() ?? "",
-      remoteToken: settings.remoteToken ?? "",
-    },
+    remote: remoteConfigOf(settings),
   };
 }
 
@@ -190,33 +120,50 @@ function effectiveMode(cfg: RoutingConfig): RemoteMode {
 /** 显式指定通道时（UI 的「发到本机 / 发到远程」）绕过 remoteMode 路由。 */
 export type DispatchChannel = "local" | "remote";
 
-/** 异常可能发生在请求写入之后，只报告当前通道的未知结果。 */
-async function sendOnce(channel: DispatchChannel, send: () => Promise<ApiResponse>): Promise<ApiResponse> {
-  try {
-    return stamp(nmh.normalizeDeliveryResponse(await send()), channel);
-  } catch {
-    return { success: false, channel, data: { deliveryUncertain: true } };
+/** 单条、批量和显式选路共用同一出口。异常只能说明缺回执，不能据此再发一次。 */
+async function routeDownload(
+  channel: DispatchChannel | undefined,
+  local: (android: boolean) => Promise<ApiResponse>,
+  remote: (config: RemoteServerConfig) => Promise<ApiResponse>,
+  batchSize?: number,
+): Promise<ApiResponse> {
+  async function sendOnce(target: DispatchChannel, send: () => Promise<ApiResponse>) {
+    try {
+      return readDeliveryReceipt(await send(), target, batchSize);
+    } catch {
+      return readDeliveryReceipt(undefined, target, batchSize);
+    }
   }
+
+  const cfg = channel === "local" ? undefined : toRoutingConfig(await getRoutingSettings());
+  const mode = cfg ? effectiveMode(cfg) : "off";
+  async function sendRemote() {
+    if (!cfg?.remote.remoteUrl) return { success: false, channel: "remote" as const, message: "remote_not_configured" };
+    return (await sendOnce("remote", () => remote(cfg.remote))).response;
+  }
+  if (channel === "remote" || mode === "always") return sendRemote();
+
+  let android = false;
+  const receipt = await sendOnce("local", async () => {
+    android = await isAndroidPlatform();
+    return local(android);
+  });
+  const { response } = receipt;
+  // 只有本机未写入或 Android 在发出 Intent 前判明不支持时可以整批改投。
+  const unsupported = android && receipt.kind === "rejected" && ANDROID_UNSUPPORTED_MESSAGES.has(response.message ?? "");
+  if (mode === "fallback" && !response.batch && (receipt.kind === "prewrite" || unsupported)) return sendRemote();
+  return response;
 }
 
-export async function sendDownloadRequest(
+export function sendDownloadRequest(
   request: DownloadRequest,
   channel?: DispatchChannel,
 ): Promise<ApiResponse> {
-  const local = () => sendOnce("local", () => localSend(request));
-  const remote = (cfg: RemoteServerConfig) => sendOnce("remote", () => remoteSendDownloadRequest(request, cfg));
-  if (channel === "local") return local();
-  if (channel === "remote") {
-    const cfg = remoteConfigOf(await getRoutingSettings());
-    if (!cfg.remoteUrl) return stamp({ success: false, message: "remote_not_configured" }, "remote");
-    return remote(cfg);
-  }
-  const cfg = toRoutingConfig(await getRoutingSettings());
-  const mode = effectiveMode(cfg);
-
-  if (mode === "always") return remote(cfg.remote);
-  const result = await local();
-  return mode === "fallback" && shouldTryRemote(result) ? remote(cfg.remote) : result;
+  return routeDownload(
+    channel,
+    android => android ? androidSendDownloadRequest(request) : nmh.nmhSendDownloadRequest(request),
+    cfg => remoteSendDownloadRequest(request, cfg),
+  );
 }
 
 /**
@@ -314,38 +261,19 @@ async function remoteSendBatchPreservingAudio(
       }
     },
   );
-  return nmh.aggregateBatchResponses(results, units.map(unit => unit.size));
+  return aggregateBatchResponses(results, units.map(unit => unit.size), "remote");
 }
 
-export async function sendBatchDownloadRequest(
+export function sendBatchDownloadRequest(
   items: BatchDownloadItem[],
   channel?: DispatchChannel,
 ): Promise<ApiResponse> {
-  if (channel === "local") {
-    return stamp(await localSendBatch(items), "local");
-  }
-  if (channel === "remote") {
-    const remote = remoteConfigOf(await getRoutingSettings());
-    if (!remote.remoteUrl) return stamp({ success: false, message: "remote_not_configured" }, "remote");
-    return stamp(await remoteSendBatchPreservingAudio(items, remote), "remote");
-  }
-  const cfg = toRoutingConfig(await getRoutingSettings());
-  const mode = effectiveMode(cfg);
-
-  if (mode === "off") {
-    return stamp(await localSendBatch(items), "local");
-  }
-  if (mode === "always") {
-    return stamp(
-      await remoteSendBatchPreservingAudio(items, cfg.remote),
-      "remote",
-    );
-  }
-
-  // 只有确认本机未投递才可整批改投。抛错时无法确定已经送出多少条。
-  const result = await localSendBatch(items);
-  if (result.batch || !shouldTryRemote(result)) return stamp(result, "local");
-  return stamp(await remoteSendBatchPreservingAudio(items, cfg.remote), "remote");
+  return routeDownload(
+    channel,
+    android => android ? androidSendBatchDownloadRequest(items) : nmh.nmhSendBatchDownloadRequest(items),
+    cfg => remoteSendBatchPreservingAudio(items, cfg),
+    items.length,
+  );
 }
 
 /**

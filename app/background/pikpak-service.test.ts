@@ -60,7 +60,11 @@ function fixture() {
   const driveFiles: Array<{ id: string; name: string; kind: string; size?: number }> = [];
   const state = {
     pageSize: 0,
+    requireLoginAt: -1,
     failPage: 0,
+    delayDetail: undefined as (() => Promise<void>) | undefined,
+    detailLink: undefined as ((id: string) => string) | undefined,
+    afterProbe: undefined as (() => void) | undefined,
     missingId: false,
     wrongRestore: false,
     sharedUrl: false,
@@ -113,6 +117,7 @@ function fixture() {
           }
           const entries = shareFiles.filter((entry) => (entry.parentId ?? "") === (input.parentId ?? ""));
           const start = Number(input.pageToken || 0);
+          if (!credentials && start === state.requireLoginAt) throw new PikPakError("login", { status: 401 });
           if (state.failPage && start === state.failPage) throw Error("later page unavailable");
           const end = start + (state.pageSize || entries.length);
           return {
@@ -121,13 +126,14 @@ function fixture() {
           };
         },
         async getShareFileInfo(input) {
+          if (state.delayDetail) await state.delayDetail();
           clientCalls.push({ method: "getShareFileInfo", input: { ...input } });
           return {
             id: state.missingId ? undefined : state.mismatch ? "wrong" : input.fileId,
             name: state.detailName ?? shareFiles.find(file => file.id === input.fileId)?.name,
             size: state.detailSize ?? shareFiles.find((file) => file.id === input.fileId)?.size,
             hash: state.detailHash,
-            web_content_link: `https://cdn.mypikpak.com/share/${state.sharedUrl ? "same" : input.fileId}.bin`,
+            web_content_link: state.detailLink?.(input.fileId) ?? `https://cdn.mypikpak.com/share/${state.sharedUrl ? "same" : input.fileId}.bin`,
             ...(state.useOriginalMedia ? {
               medias: [{
                 media_name: "Original",
@@ -190,6 +196,7 @@ function fixture() {
     },
     async checkIntegrity(url, size, expectedFilename) {
       state.checkedNames.push(expectedFilename);
+      state.afterProbe?.();
       logValues.push({ integrity: { url, size } });
       if (state.integrityNetworkError && url.includes("/share/")) {
         return { ok: false, reason: "无法访问媒体地址（网络错误或超时）", needsLogin: false };
@@ -976,4 +983,143 @@ test("只发布指定目录，不传送上层文件和未验证的重复条目",
   const result = await f.service.handle({ op: "list", folderId: "folder" }, { ...context, listing });
   assert.deepEqual(pages, [["x"]]);
   assert.equal(result.ok, false);
+});
+
+test("协议校验在访问网盘之前拒绝错误布尔值、混合操作和未知字段", async () => {
+  for (const req of [
+    { op: "download", recursive: "false" },
+    { op: "auto", ids: ["root-file"] },
+    { op: "download", id: "wrong-key" },
+    { op: "download", ids: ["root-file"], expected: [{ id: "root-file", size: -1 }] },
+    { op: "download", folderId: "", drop: { fileId: "folder", nameHint: "" } },
+  ]) {
+    const f = fixture();
+    const result = await f.service.handle(req, context);
+    assert.equal(result.ok, false, JSON.stringify(req));
+    assert.equal(f.clientCalls.length, 0);
+    assert.equal(f.downloads.length, 0);
+  }
+});
+
+test("多标签共享 4 个校验名额，目录在校验全部阻塞时仍可浏览", async () => {
+  const { f } = listingFixture();
+  let unlock!: () => void;
+  const gate = new Promise<void>(resolve => { unlock = resolve; });
+  let active = 0;
+  let peak = 0;
+  f.state.delayDetail = async () => {
+    peak = Math.max(peak, ++active);
+    await gate;
+    active--;
+  };
+  const tasks = [11, 12].map(tabId => f.service.handle({ op: "download", folderId: "" }, { ...context, tabId }));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(peak, 4);
+    assert.equal((await f.service.handle({ op: "list" }, { ...context, tabId: 13 })).ok, true);
+    assert.equal(active, 4);
+  } finally {
+    unlock();
+    const results = await Promise.all(tasks);
+    assert.ok(results.every(result => result.ok));
+  }
+});
+
+test("同一页面操作进行中，重复投递与自动下载互斥", async () => {
+  const f = fixture();
+  const req = { op: "download", ids: ["root-file"] };
+  const results = await Promise.all([req, req, { op: "auto" }].map(input => f.service.handle(input, context)));
+  assert.equal(f.downloads.length, 1);
+  assert.deepEqual(results.map(r => r.ok), [true, false, false]);
+  assert.equal((await f.service.handle(req, context)).ok, true);
+});
+
+test("校验后过期只续取一次，替代地址仍需原件校验", async () => {
+  for (const invalid of [false, true]) {
+    const f = fixture();
+    let calls = 0;
+    f.state.detailLink = () => ++calls === 1
+      ? "https://cdn.mypikpak.com/share/a.bin?expire=1700000100"
+      : invalid ? "https://cdn.mypikpak.com/thumbnails/cover.jpg" : "https://cdn.mypikpak.com/share/fresh.bin?expire=1700000900";
+    f.advance(1699999999000);
+    f.state.afterProbe = () => { if (calls === 1) f.advance(101000); };
+    const r = await f.service.handle({ op: "download", ids: ["root-file"] }, context);
+    assert.equal(calls, 2);
+    assert.equal(f.downloads.length, invalid ? 0 : 1);
+    assert.equal(r.ok, !invalid);
+    if (!invalid) {
+      assert.equal(f.state.checkedNames.length, 2);
+      assert.match(f.downloads[0].items[0].url, /fresh/);
+    }
+  }
+});
+
+test("只有首条目录数据发布之前可以自动切换登录会话", async () => {
+  for (const offset of [0, 100]) {
+    const { f, listing, pages } = listingFixture();
+    f.state.requireLoginAt = offset;
+    const result = await f.service.handle({ op: "list" }, { ...context, listing });
+    assert.equal(result.ok, offset === 0);
+    assert.equal(pages.length, offset === 0 ? 3 : 1);
+    assert.equal(f.logValues.includes("readCredentials"), offset === 0);
+    if (offset !== 0) assert.match(result.error, /重新读取/);
+  }
+});
+
+test("授权拒绝不因原件突然可用而发送，两次确认仅能消费一次", async () => {
+  const f = fixture();
+  f.failIntegrity = true;
+  const request = { op: "download", ids: ["root-file"] };
+  assert.equal((await f.service.handle(request, context)).needsConsent, true);
+  f.failIntegrity = false;
+  assert.equal((await f.service.handle({ ...request, consent: "deny" }, context)).consent, "deny");
+  assert.equal((await f.service.handle({ ...request, consent: "allow" }, context)).ok, false);
+  assert.equal(f.downloads.length, 0);
+});
+
+test("再次下载曾转存的同一文件，只读取已有映射，不反复移动", async () => {
+  const f = fixture();
+  f.failIntegrity = true;
+  f.consent = "allow";
+  for (let i = 0; i < 2; i++) {
+    const result = await f.service.handle({ op: "download", ids: ["root-file"] }, context);
+    assert.equal(result.ok, true);
+  }
+  assert.equal(f.clientCalls.filter(c => c.method === "restoreFiles").length, 1);
+  assert.equal(f.clientCalls.filter(c => c.method === "moveFiles").length, 1);
+  assert.equal(f.downloads.length, 2);
+});
+
+test("排队停止立即退出且不占用同伴的校验名额", async () => {
+  const { f } = listingFixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.state.delayDetail = () => gate;
+  const a = f.service.handle({ op: "download", folderId: "" }, context);
+  await new Promise(resolve => setImmediate(resolve));
+  const control = new AbortController();
+  const b = f.service.handle({ op: "download", ids: ["film0"] }, {
+    ...context, tabId: 11, job: { signal: control.signal, progress() {} },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  control.abort();
+  try {
+    const result = await Promise.race([b, new Promise(resolve => setImmediate(() => resolve(null)))]);
+    assert.equal(result?.cancelled, true);
+  } finally {
+    release();
+    assert.equal((await a).ok, true);
+    await b;
+  }
+  assert.equal(f.clientCalls.filter(c => c.method === "getShareFileInfo" && c.input.fileId === "film0").length, 1);
+});
+
+test("并发标签下载同一份需转存的文件，只转存和移动一次", async () => {
+  const f = fixture();
+  f.failIntegrity = true;
+  f.consent = "allow";
+  const tasks = [1, 2].map(tabId => f.service.handle({ op: "download", ids: ["root-file"] }, { ...context, tabId }));
+  assert.ok((await Promise.all(tasks)).every(x => x.ok));
+  assert.equal(f.clientCalls.filter(c => c.method === "restoreFiles").length, 1);
+  assert.equal(f.clientCalls.filter(c => c.method === "moveFiles").length, 1);
 });

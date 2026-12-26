@@ -14,7 +14,6 @@ import type {
   CloudDownloadItem,
   CloudDownloadTaskResult,
   PikPakConsent,
-  PikPakPageRequest,
   PikPakPageResult,
 } from "./protocol";
 
@@ -209,7 +208,7 @@ export async function handlePikPakPageCore(
 ): Promise<PikPakPageResult> {
   const page = senderPikPakPage(sender);
   if (!page.ok) return { ok: false, error: page.error };
-  return getService().handle(request as PikPakPageRequest, {
+  return getService().handle(request, {
     tabId: page.tabId,
     pageUrl: page.pageUrl,
     listing,

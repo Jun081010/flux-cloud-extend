@@ -21,6 +21,7 @@ import type {
   DownloadRequest,
   BatchDownloadItem,
 } from "./native-messaging";
+import { remoteDeliveryResponse } from "./delivery-receipt";
 
 /** remote-server 所需的最小配置（对应 FluxDownSettings 的 remoteUrl/remoteToken 子集） */
 export interface RemoteServerConfig {
@@ -82,45 +83,14 @@ async function postJson(
     return { success: false, message: `remote_unreachable: ${String(err)}` };
   }
 
-  if (resp.status === 401 || resp.status === 403) {
-    return { success: false, message: "remote_auth_failed" };
-  }
-
-  // SSO 反代在会话过期时会 302 到登录页，fetch 跟随后得到 200 text/html；
-  // 服务端真实响应恒为 {success,message} JSON，因此只认显式 success===true。
+  // 登录页或其它重定向的状态与正文不能证明原 POST 被拒绝。
   if (resp.redirected) {
-    return { success: false, message: "remote_bad_response: redirected" };
-  }
-
-  const data = await resp.json().catch(() => null) as Record<
-    string,
-    unknown
-  > | null;
-
-  if (!resp.ok) {
     return {
-      success: false,
-      message:
-        typeof data?.message === "string"
-          ? data.message
-          : `HTTP ${resp.status}`,
+      success: false, message: "remote_bad_response: redirected",
+      data: { httpStatus: resp.status, deliveryUncertain: true },
     };
   }
-
-  if (data?.success !== true) {
-    return {
-      success: false,
-      message:
-        typeof data?.message === "string"
-          ? data.message
-          : "remote_bad_response: not a FluxDown JSON reply",
-    };
-  }
-
-  return {
-    success: true,
-    message: typeof data.message === "string" ? data.message : undefined,
-  };
+  return remoteDeliveryResponse(resp.status, await resp.json().catch(() => null));
 }
 
 /** 投递单个下载请求到远程服务器：POST {remoteUrl}/download */

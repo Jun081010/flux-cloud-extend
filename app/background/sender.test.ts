@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createStorageArea } from "@/utils/storage-mock.test-util";
+import { isUnreachableFailure } from "@/utils/delivery-receipt";
 import type { ApiResponse, DownloadRequest } from "@/utils/native-messaging";
 import type { SendOutcome } from "./sender";
 
@@ -24,8 +25,7 @@ mock.module("wxt/browser", () => ({
   },
 }));
 
-// 显式列出 download-dispatch 的全部导出：bun 的 mock.module 进程内共享，其它测试文件
-// （host-page-scripts.test.ts）也会替换它，所以不能依赖「真实模块」的导出。
+// 只替换路由和探活。回执解析直接使用产品模块，避免在测试替身中重复生产判定。
 const dispatched: DownloadRequest[] = [];
 let reply: ApiResponse | Error;
 mock.module("@/utils/download-dispatch", () => ({
@@ -33,12 +33,7 @@ mock.module("@/utils/download-dispatch", () => ({
   checkFluxDownAvailableWithRetry: async () => true,
   checkRemoteAvailable: async () => false,
   effectiveRemoteMode: async () => "off",
-  isUnreachableFailure: ({ message }: ApiResponse) =>
-    ["native_messaging_unavailable", "postMessage failed", "timeout", "port disconnected", "app_not_running"]
-      .includes(message ?? "") || message?.startsWith("remote_unreachable") === true,
-  isDeliveryUncertainFailure: ({ message, data }: ApiResponse) =>
-    message?.startsWith("native_delivery_uncertain") === true ||
-    (data as { deliveryUncertain?: boolean })?.deliveryUncertain === true,
+  isUnreachableFailure,
   sendBatchDownloadRequest: async () => ({ success: true, channel: "local" }),
   warmupNativeHost: () => {},
   sendDownloadRequest: async (request: DownloadRequest) => {
@@ -247,6 +242,10 @@ describe("普通网页自动拦截回执", () => {
     ["远端超时", { success: false, channel: "remote", message: "remote_unreachable: timeout" }],
     ["远端非协议响应", { success: false, channel: "remote", message: "remote_bad_response: redirected" }],
     ["网关超时", { success: false, channel: "remote", message: "HTTP 504" }],
+    ["被空白包围的网关故障", { success: false, channel: "remote", message: " HTTP 502 Bad Gateway " }],
+    ["远端声称本机尚未写入", { success: false, channel: "remote", message: "postMessage failed" }],
+    ["顶层事务与拒绝冲突", { success: false, channel: "local", message: "rejected", transactionIds: ["tx"] }],
+    ["成功与超时冲突", { success: true, channel: "local", message: "timeout" }],
     ["失败却有任务 ID", { success: false, channel: "local", message: "failed", data: { taskId: "task" } }],
     ["失败却有待确认事务", { success: false, channel: "local", message: "failed", data: { transactionIds: ["tx"] } }],
     ["矛盾的送达标记", { success: true, channel: "local", data: { deliveryUncertain: true } }],
@@ -284,6 +283,19 @@ describe("普通网页自动拦截回执", () => {
     expect(download).not.toHaveBeenCalled();
   });
 
+  test("自动选中远端后明确拒绝也只通知，不探活、不回放 POST、短窗内不再发", async () => {
+    reply = { success: false, channel: "remote", message: "remote_auth_failed" };
+    for (let i = 0; i < 2; i++) {
+      post("remote");
+      const result = await intercept();
+      expect(result).toMatchObject(reply);
+      expect(result.deliveryUncertain).toBeUndefined();
+      await fallbackAfterSendFailure(url);
+    }
+    expect(notification).toHaveBeenCalledTimes(1);
+    expectNoRetry();
+  });
+
   test("CloudItems 收到远端超时即停止，未确认项不进入可重试的拒绝列表", async () => {
     const { downloadCloudItems } = await import("./downloads");
     reply = { success: false, channel: "remote", message: "remote_unreachable: timeout" };
@@ -294,25 +306,32 @@ describe("普通网页自动拦截回执", () => {
     expectNoRetry();
   });
 
-  test("去重、失败与回退日志和通知不带签名链接", async () => {
-    url += "&token=PRIVATE_VALUE";
-    reply = { success: false, channel: "remote", message: `rejected ${url}` };
-    const info = spyOn(console, "info").mockImplementation(() => {});
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    try {
-      const results = await Promise.all([intercept(), intercept()]);
-      for (const result of results) {
-        expect(result.success).toBe(false);
-        await fallbackAfterSendFailure(url);
+  for (const channel of ["local", "remote"] as const) {
+    test(`${channel} 去重、失败与回退日志和通知不带签名链接`, async () => {
+      url += "&token=PRIVATE_VALUE";
+      reply = { success: false, channel, message: `rejected ${url}` };
+      const settings = await getCachedSettings();
+      const notifyLocal = settings.notifyLocalTask;
+      settings.notifyLocalTask = true;
+      const info = spyOn(console, "info").mockImplementation(() => {});
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      try {
+        const results = await Promise.all([intercept(), intercept()]);
+        for (const result of results) {
+          expect(result.success).toBe(false);
+          await fallbackAfterSendFailure(url);
+        }
+        expect(dispatched).toHaveLength(1);
+        expect(download).toHaveBeenCalledTimes(channel === "local" ? 1 : 0);
+        expect(notification).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify([results, info.mock.calls, log.mock.calls, notification.mock.calls])).not.toContain("PRIVATE_VALUE");
+      } finally {
+        settings.notifyLocalTask = notifyLocal;
+        info.mockRestore();
+        log.mockRestore();
       }
-      expect(download).toHaveBeenCalledTimes(1);
-      expect(notification).toHaveBeenCalled();
-      expect(JSON.stringify([results, info.mock.calls, log.mock.calls, notification.mock.calls])).not.toContain("PRIVATE_VALUE");
-    } finally {
-      info.mockRestore();
-      log.mockRestore();
-    }
-  });
+    });
+  }
 
   test("远端已接收但无文件名，通知只用主机名兜底", async () => {
     reply = { success: true, channel: "remote" };

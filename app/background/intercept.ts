@@ -25,7 +25,6 @@ import {
   dispositionNeedsPageCharset,
   extractCleanFilename,
   parseContentDispositionFilename,
-  readDispositionHeader,
   resolveDownloadFilename,
 } from "@/utils/filename";
 import { shouldIntercept } from "@/utils/settings";
@@ -36,6 +35,7 @@ import { sleep } from "./notify";
 import type { SendChannel } from "./protocol";
 import { sawNetworkRequest } from "./request-cache";
 import { fallbackAfterSendFailure, sendToFluxDown } from "./sender";
+import { normalizeSniffResponse } from "./sniff-response";
 import { getCachedProfiles, getCachedSettings, peekCachedProfiles, peekCachedSettings } from "./settings-cache";
 import { loadServiceWorkerScopes, peekServiceWorkerScopes } from "./sw-scopes";
 import { getTabPageUrl, whenRestored } from "./tab-state";
@@ -62,14 +62,8 @@ export const responseDownloadCache = new Map<string, ResponseDownloadInfo>();
  * downloadItem.referrer 为空；tab-state 记录的页面 URL 不受该策略影响。
  * 不得当 Referer 发给引擎。
  */
-function sourcePageUrlOf(urls: readonly (string | undefined)[]): string | undefined {
-  for (const u of urls) {
-    const tabId = u ? responseDownloadCache.get(u)?.tabId : undefined;
-    if (tabId === undefined || tabId < 0) continue;
-    const pageUrl = getTabPageUrl(tabId);
-    if (pageUrl) return pageUrl;
-  }
-  return undefined;
+function sourcePageUrlOf(response: ResponseDownloadInfo | undefined): string | undefined {
+  return response && response.tabId >= 0 ? getTabPageUrl(response.tabId) || undefined : undefined;
 }
 
 /** 下载 URL 的主机名（TLD 先验）；非法 URL 返回 undefined。 */
@@ -216,13 +210,18 @@ type MetaResult =
   | { source: "responseCache"; data: ResponseDownloadInfo }
   | { source: "downloadMeta"; data: Browser.downloads.DownloadItem };
 
-/** 响应头缓存按响应 URL 记录：重定向下载要用 finalUrl 才能命中（原始 URL 只有 3xx）。 */
+/** 重定向后只认最终响应。入口 URL 上的旧附件不属于这次下载。 */
 function cachedResponseFor(item: Browser.downloads.DownloadItem): ResponseDownloadInfo | undefined {
-  const direct = responseDownloadCache.get(item.url);
-  if (direct) return direct;
   // Chrome 54+ 才有 finalUrl，类型声明里没有：按运行时字段收窄。
   const finalUrl = "finalUrl" in item ? item.finalUrl : undefined;
-  return typeof finalUrl === "string" ? responseDownloadCache.get(finalUrl) : undefined;
+  const info = responseDownloadCache.get(typeof finalUrl === "string" && finalUrl ? finalUrl : item.url);
+  if (info && "tabId" in item && typeof item.tabId === "number" && item.tabId >= 0 &&
+      info.tabId >= 0 && item.tabId !== info.tabId) return undefined;
+  return info;
+}
+
+function releaseResponse(info: ResponseDownloadInfo): void {
+  if (responseDownloadCache.get(info.url) === info) responseDownloadCache.delete(info.url);
 }
 
 async function waitForMeta(
@@ -363,7 +362,7 @@ async function handleResponseCacheHit(
 
   // App 熔断期内跳过拦截，让浏览器原生下载，避免反复"发送失败→回退"弹窗。
   if (isAppKnownDown()) {
-    responseDownloadCache.delete(url);
+    releaseResponse(rc);
     return;
   }
 
@@ -384,13 +383,13 @@ async function handleResponseCacheHit(
         rc.contentType,
       ) || undefined,
     referrerUrl: originalItem.referrer || undefined,
-    pageUrl: getTabPageUrl(rc.tabId) || undefined,
+    pageUrl: sourcePageUrlOf(rc),
   };
 
   const intercept = shouldIntercept(itemInfo, settings, await getCachedProfiles());
   console.log("[FluxDown] Path A shouldIntercept:", intercept, itemInfo);
   if (!intercept) return;
-  if (handledDownloads.has(downloadId)) return;
+  if (handledDownloads.has(downloadId) || responseDownloadCache.get(rc.url) !== rc) return;
 
   // Bug R2-5 修复：用 try/finally 确保无论 executeFallbackIntercept 是否抛出，
   // responseDownloadCache 中对应 URL 的条目都会被清理，防止再次下载同 URL 命中旧缓存
@@ -404,8 +403,7 @@ async function handleResponseCacheHit(
       fallbackAUrl !== url ? url : undefined,
     );
   } finally {
-    responseDownloadCache.delete(url);
-    responseDownloadCache.delete(rc.url);
+    releaseResponse(rc);
   }
 }
 
@@ -570,6 +568,8 @@ const handleDeterminingFilename: DeterminingFilenameListener = (
   // finalUrl covers every ordinary href redirected through an API/CDN, not just
   // a site-specific preempted URL.
   const downloadUrl = (downloadItem as any).finalUrl || url;
+  // 站点判定和取消后的文件名解码使用同一份快照，不再按 URL 重取另一笔下载的附件。
+  const cachedResponse = cachedResponseFor(downloadItem);
   let filenameResolved = false;
 
   const resolveFilename = () => {
@@ -613,7 +613,7 @@ const handleDeterminingFilename: DeterminingFilenameListener = (
         mime,
         filename,
         referrerUrl: referrer,
-        pageUrl: sourcePageUrlOf([url, downloadUrl]),
+        pageUrl: sourcePageUrlOf(cachedResponse),
       },
       referrer,
     };
@@ -644,10 +644,6 @@ const handleDeterminingFilename: DeterminingFilenameListener = (
         return;
       }
 
-      const cachedResponse =
-        [downloadUrl, url]
-          .map((u) => responseDownloadCache.get(u))
-          .find((r) => r?.dispositionFilename) ?? undefined;
       const dispositionFilename = cachedResponse
         ? await resolveResponseDispositionFilename(cachedResponse)
         : "";
@@ -974,41 +970,22 @@ export function isDownloadContentType(contentType: string): boolean {
 // Firefox 专用：blocking webRequest 从源头取消导航下载（issue #21）。
 // 同步做拦截决策，异步 fire-and-forget 发送，不阻塞响应管线。
 const onDownloadHeadersBlocking = (
-  details: any,
+  details: Browser.webRequest.OnHeadersReceivedDetails & {
+    originUrl?: string;
+    documentUrl?: string;
+    ip?: string;
+    fromCache?: boolean;
+  },
 ): { cancel: boolean } | undefined => {
   // 只拦截导航类请求（点击下载链接 / 导航转下载）；xhr/fetch 取 blob 不碰
   if (details.type !== "main_frame" && details.type !== "sub_frame") {
     return undefined;
   }
-  if (!details.responseHeaders) return undefined;
-  // 仅成功响应（重定向/错误交给浏览器）
-  if (details.statusCode < 200 || details.statusCode >= 300) {
-    return undefined;
-  }
-
-  let contentType = "";
-  let contentLength = -1;
-  let contentDisposition = "";
-  let dispositionByteCarrier = false;
-  for (const h of details.responseHeaders) {
-    const name = h.name.toLowerCase();
-    if (name === "content-type" && h.value) {
-      contentType = h.value.split(";")[0].trim().toLowerCase();
-    } else if (name === "content-length" && h.value) {
-      const parsed = parseInt(h.value, 10);
-      if (!isNaN(parsed)) contentLength = parsed;
-    } else if (name === "content-disposition") {
-      const d = readDispositionHeader(h, import.meta.env.FIREFOX);
-      if (d) {
-        contentDisposition = d.text;
-        dispositionByteCarrier = d.byteCarrier;
-      }
-    }
-  }
-
-  const isAttachment = contentDisposition
-    .toLowerCase()
-    .startsWith("attachment");
+  const response = normalizeSniffResponse(details, import.meta.env.FIREFOX);
+  if (!response.ok || response.requiresStreamRule) return undefined;
+  const { contentType, contentLength, isAttachment, disposition } = response;
+  const contentDisposition = disposition?.text ?? "";
+  const dispositionByteCarrier = disposition?.byteCarrier ?? false;
   const isDownloadMime = isDownloadContentType(contentType);
   // Firefox 可内联展示的类型（PDF/常见音视频）仅在 attachment 时才是下载，
   // main_frame 与 sub_frame 同规则；其余下载类 MIME 照旧。

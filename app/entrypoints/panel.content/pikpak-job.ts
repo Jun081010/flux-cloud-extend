@@ -24,6 +24,7 @@ export function startJob(
   idleMs = 90_000,
 ) {
   let stop = () => {};
+  let dispose = () => {};
   const result = new Promise<PikPakPageResult>(resolve => {
     let port: Browser.runtime.Port;
     let closed = false;
@@ -48,6 +49,8 @@ export function startJob(
       stopping = true;
       try { port.postMessage({ type: "stop" }); } catch { interrupted(); }
     };
+    // 切页或卸载后不再有接收者，立即释放端口和计时器。手动停止仍等待在途回执。
+    dispose = () => { stop(); interrupted(); };
     try {
       port = connect();
       port.onDisconnect.addListener(interrupted);
@@ -63,5 +66,5 @@ export function startJob(
       port.postMessage({ type: "start", request });
     } catch { interrupted(); }
   });
-  return { result, stop };
+  return { result, stop, dispose };
 }

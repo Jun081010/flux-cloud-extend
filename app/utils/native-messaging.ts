@@ -22,8 +22,13 @@
 
 import { browser } from "wxt/browser";
 import { recordConnectionDiagnostic } from "./connection-diagnostics";
+import { aggregateBatchResponses, readDeliveryReceipt } from "./delivery-receipt";
+import type { DeliveryReceipt } from "./delivery-receipt";
 import type { NmhPortLike } from "./nmh-dedicated";
 import { createSharedChannel } from "./nmh-shared";
+
+export { aggregateBatchResponses, isDeliveryUncertainMessage } from "./delivery-receipt";
+export type { NativeDeliveryUncertainCode } from "./delivery-receipt";
 
 /**
  * 本项目专用的 Native Messaging 主机名（有意**不叫** `com.fluxdown.nmh`）。
@@ -52,23 +57,6 @@ const PING_TIMEOUT_MS = 4000;
 // 任务面板轮询超时：不走 sendWithRetry（失败即视为"未连接"，由 popup/alarm
 // 轮询下一轮自然重试），短超时避免 App 无响应时长时间阻塞 UI 刷新。
 const TASKS_POLL_TIMEOUT_MS = 3000;
-
-export type NativeDeliveryUncertainCode =
-  | "native_delivery_uncertain_port_disconnected"
-  | "native_delivery_uncertain_timeout"
-  | "native_delivery_uncertain_app_not_running";
-
-const IDEMPOTENT_ACTIONS = new Set(["ping", "task_op", "open_file", "reveal_file"]);
-const DELIVERY_UNCERTAIN_MESSAGES: ReadonlySet<string> = new Set<NativeDeliveryUncertainCode>([
-  "native_delivery_uncertain_port_disconnected",
-  "native_delivery_uncertain_timeout",
-  "native_delivery_uncertain_app_not_running",
-]);
-
-/** 下载请求可能已送达 FluxDown，但扩展没收到确认。调用方不得自动重发或回退。 */
-export function isDeliveryUncertainMessage(message?: string): boolean {
-  return message !== undefined && DELIVERY_UNCERTAIN_MESSAGES.has(message);
-}
 
 // ──────────────────────────────────────────────────────────────
 // 类型定义
@@ -212,89 +200,60 @@ async function sendMessage(
   payload: Record<string, unknown> = {},
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<ApiResponse> {
+  // nmhCall 也允许自定义 action；即使绕开重试入口也不能丢失原始下载回执。
+  if (action === "download" || action === "batch_download") {
+    return (await sendDownloadOnce(action, payload, timeoutMs)).response;
+  }
   const reply = await shared.send(action, payload, timeoutMs);
-  const result: ApiResponse = {
+  return {
     success: reply.success === true,
     message: typeof reply.message === "string" ? reply.message : undefined,
     taskId: typeof reply.taskId === "string" ? reply.taskId : undefined,
     tasks: Array.isArray(reply.tasks) ? (reply.tasks as TaskBrief[]) : undefined,
     data: reply.data,
   };
-  if (action !== "download" && action !== "batch_download") return result;
-  // 必须在丢弃原始字段前区分明确失败与缺失/异常回执，第二次写入的应答也走这里。
-  if (typeof reply.success !== "boolean" || (!reply.success && (
-    reply.taskId != null || (Array.isArray(reply.transactionIds) && reply.transactionIds.length > 0)
-  ))) {
-    return markDeliveryUncertain(result);
-  }
-  return normalizeDeliveryResponse(result);
 }
 
-/**
- * Send a message with one retry on transient failures.
- * If the first attempt fails due to a stale port or the App not running,
- * disconnects the old port and retries once — Chrome will spawn a fresh
- * NMH process which auto-launches the App.
- */
+/** 先检查原始字段，第二次写入和首写遵循同一判定。 */
+async function sendDownloadOnce(
+  action: "download" | "batch_download",
+  payload: Record<string, unknown>,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<DeliveryReceipt> {
+  const size = action === "batch_download" && Array.isArray(payload.items) ? payload.items.length : undefined;
+  try {
+    return readDeliveryReceipt(await shared.send(action, payload, timeoutMs), "native", size);
+  } catch {
+    return readDeliveryReceipt(undefined, "native", size);
+  }
+}
+
+async function sendDownload(
+  action: "download" | "batch_download",
+  payload: Record<string, unknown>,
+): Promise<DeliveryReceipt> {
+  const first = await sendDownloadOnce(action, payload);
+  if (first.kind !== "prewrite" || !first.retryNative) return first;
+  recordConnectionDiagnostic({ event: "native.retry", action, detail: first.response.message });
+  disconnectPort();
+  return sendDownloadOnce(action, payload);
+}
+
+/** 仅幂等操作可在断连、超时等写入后故障时换连接再试。 */
 async function sendWithRetry(
-  action: string,
-  payload: Record<string, any>,
+  action: "ping" | "task_op" | "open_file" | "reveal_file",
+  payload: Record<string, unknown>,
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<ApiResponse> {
   const result = await sendMessage(action, payload, timeoutMs);
-  if (result.success) return result;
-
-  const nonIdempotent = !IDEMPOTENT_ACTIONS.has(action);
-  if (nonIdempotent && result.message === "postMessage failed" && unconfirmed(result)) return result;
-
-  // Retry once on transient failures (gets a fresh NMH process that auto-launches App)
-  const retryable =
-    result.message === "port disconnected" ||
-    result.message === "postMessage failed" ||
-    result.message === "app_not_running" ||
-    result.message === "timeout";
-
-  if (!retryable) return result;
+  if (result.success || !["port disconnected", "postMessage failed", "app_not_running", "timeout"]
+    .includes(result.message ?? "")) return result;
   recordConnectionDiagnostic({ event: "native.retry", action, detail: result.message });
-
-  // ping 本身没有副作用：直接换新连接再试一次，不再额外插入一次探活往返。
-  if (action === "ping") {
-    disconnectPort();
-    return sendMessage("ping", {}, PING_TIMEOUT_MS);
-  }
-
-  // A successful ping only proves that the app is alive now. It cannot prove
-  // that an earlier download request reached the app, so non-idempotent
-  // requests must not be reported as delivered or silently resent.
-  if (nonIdempotent && result.message !== "postMessage failed") {
-    const deliveryUncertainMessage: NativeDeliveryUncertainCode =
-      result.message === "port disconnected"
-        ? "native_delivery_uncertain_port_disconnected"
-        : result.message === "timeout"
-          ? "native_delivery_uncertain_timeout"
-          : "native_delivery_uncertain_app_not_running";
-    console.warn(
-      `[FluxDown NMH] ${result.message} while sending "${action}"; delivery is uncertain, skipping retry`,
-    );
-    return {
-      success: false,
-      message: deliveryUncertainMessage,
-      data: { deliveryUncertain: true, originalMessage: result.message },
-    };
-  }
-
   disconnectPort();
-
-  // Idempotent operations can be retried. "postMessage failed" is safe for all
-  // actions because the browser rejected the write before the message left.
-  if (result.message === "port disconnected" || result.message === "timeout" || result.message === "app_not_running") {
+  if (action !== "ping" && result.message !== "postMessage failed") {
     const pingResult = await sendMessage("ping", {}, PING_TIMEOUT_MS);
-    if (!pingResult.success) {
-      // Ping failed, so the app is not currently reachable; use a fresh port.
-      disconnectPort();
-    }
+    if (!pingResult.success) disconnectPort();
   }
-
   return sendMessage(action, payload, timeoutMs);
 }
 
@@ -315,10 +274,11 @@ function sanitizeReferrer(referrer: string | undefined): string {
 export async function nmhSendDownloadRequest(
   request: DownloadRequest,
 ): Promise<ApiResponse> {
-  return sendWithRetry("download", {
+  const receipt = await sendDownload("download", {
     ...request,
     referrer: sanitizeReferrer(request.referrer),
-  } as Record<string, any>);
+  });
+  return receipt.response;
 }
 
 // NMH/hub 两端对单帧强制 1MB 上限；留给 action/msg_id 等帧头开销及安全冗余，
@@ -392,56 +352,9 @@ function chunkBatchWireItems(
   return chunks;
 }
 
-function markDeliveryUncertain(result: ApiResponse): ApiResponse {
-  const data = result.data && typeof result.data === "object" ? result.data : {};
-  return { ...result, success: false, data: { ...data, deliveryUncertain: true } };
-}
-
-/** 在重试或选择下一通道前，把矛盾回执统一归为送达未知。 */
+/** 兼容已有调用方，所有下载判定集中在 delivery-receipt。 */
 export function normalizeDeliveryResponse(result: ApiResponse): ApiResponse {
-  return unconfirmed(result) ? markDeliveryUncertain(result) : result;
-}
-
-function unconfirmed(result: ApiResponse): boolean {
-  const { message, data } = result;
-  const record = data && typeof data === "object" ? data as Record<string, unknown> : undefined;
-  if (record?.deliveryUncertain === true) return true;
-  if (result.success === true) return false;
-  // 错误回执却带有任务或待确认事务，不能当作明确拒绝后再次投递。
-  return result.success !== false || !message?.trim() || result.taskId != null || record?.taskId != null ||
-    (Array.isArray(record?.transactionIds) && record.transactionIds.length > 0) ||
-    isDeliveryUncertainMessage(message) ||
-    message === "timeout" || message === "port disconnected" || message === "app_not_running" ||
-    /^(remote_unreachable|remote_bad_response|HTTP (?:408|5\d\d)|unknown$)/i.test(message);
-}
-
-/** 逐条回执可计数。远程合并请求只有请求级应答，不能拆成逐项回执。 */
-export function aggregateBatchResponses(results: ApiResponse[], sizes?: number[]): ApiResponse {
-  const batch = { total: 0, sent: 0, failed: 0 };
-  let firstFailure: ApiResponse | undefined;
-  results.forEach((result, index) => {
-    const size = sizes?.[index] ?? 1;
-    batch.total += size;
-    const uncertain = unconfirmed(result);
-    if (!result.success || uncertain) firstFailure ??= result;
-    // 单个合并请求的明确拒绝仍按请求级错误处理，不推算失败条数。
-    if (size !== 1 || uncertain) return;
-    if (result.success) batch.sent++;
-    else batch.failed++;
-  });
-  // 全部请求均获接受时，保留请求级成功，缺逐项回执时不报成功条数。
-  if (!firstFailure && batch.total > 0) {
-    return batch.sent === batch.total ? { success: true, batch } : { success: true };
-  }
-  if (results.length === 1 && batch.total > 1 && firstFailure && !unconfirmed(firstFailure)) {
-    return firstFailure;
-  }
-  return {
-    success: false,
-    batch,
-    message: firstFailure?.message ?? "All items failed",
-    data: batch.sent + batch.failed < batch.total ? { deliveryUncertain: true } : undefined,
-  };
+  return readDeliveryReceipt(result, result.channel ?? "local", result.batch?.total).response;
 }
 
 /** 仅首块收到旧版 App 的 "unknown action" 时才逐条投递。 */
@@ -482,7 +395,7 @@ async function nmhSendBatchDownloadLegacy(
  *
  * 分块：NMH 与 hub 两端都对单帧强制 1MB 上限，因此按条目 JSON 字节数贪心
  * 切块（见 chunkBatchWireItems），单块 ≤ 700KB；典型批量（数十条）落在
- * 一块内。多块时按顺序 sendWithRetry：首块唤起 App 小窗，后续块携带同一
+ * 一块内。多块时按顺序发送：首块唤起 App 小窗，后续块携带同一
  * 批次的剩余条目，由 App 侧 append 到已打开的窗口，不重复弹窗。
  *
  * 已有分块送达后保留确认过的条目数和事务号，禁止整批改投。
@@ -499,32 +412,32 @@ export async function nmhSendBatchDownloadRequest(
   let sent = 0;
   const transactionIds: string[] = [];
   for (const chunk of chunks) {
-    const result: ApiResponse = await sendWithRetry("batch_download", { items: chunk })
-      .catch(() => ({ success: false, data: { deliveryUncertain: true } }));
-    const uncertain = unconfirmed(result);
-    if (!result.success || uncertain) {
-      if (sent > 0 || uncertain) {
-        // 后续尚未发送的块确定未投递。当前块超时或断开时，其结果仍未知。
-        return {
-          success: false,
-          message: result.message,
-          batch: { total: items.length, sent, failed: items.length - sent - (uncertain ? chunk.length : 0) },
-          data: {
-            ...(transactionIds.length ? { transactionIds } : {}),
-            ...(uncertain ? { deliveryUncertain: true } : {}),
-          },
-        };
-      }
-      if (result.message?.includes("unknown action")) {
+    const receipt = await sendDownload("batch_download", { items: chunk });
+    const { response } = receipt;
+    if (receipt.kind === "pending") transactionIds.push(...receipt.transactionIds);
+    if (response.success) {
+      sent += chunk.length;
+      continue;
+    }
+    if (!sent && !response.batch) {
+      if (receipt.kind === "rejected" && /^unknown action(?::\s*batch_download)?$/.test(response.message ?? "")) {
         return nmhSendBatchDownloadLegacy(items);
       }
-      return result;
+      return response;
     }
-    sent += chunk.length;
-    const data = result.data;
-    if (data && typeof data === "object" && "transactionIds" in data && Array.isArray(data.transactionIds)) {
-      for (const id of data.transactionIds) if (typeof id === "string") transactionIds.push(id);
-    }
+    // 前块已交接，后块尚未发送。当前块只计入有凭据的条目，其余保留为未知。
+    const previous = sent;
+    sent += response.batch?.sent ?? 0;
+    const failed = items.length - previous - chunk.length + (response.batch?.failed ?? chunk.length);
+    return {
+      success: false,
+      message: response.message,
+      batch: { total: items.length, sent, failed },
+      data: {
+        ...(transactionIds.length ? { transactionIds } : {}),
+        ...(receipt.kind === "uncertain" ? { deliveryUncertain: true } : {}),
+      },
+    };
   }
 
   return {
@@ -572,10 +485,8 @@ export async function nmhListTasks(): Promise<{
 }
 
 /**
- * 任务操作：暂停 / 继续 / 删除。与 download 共用 sendWithRetry 语义——
- * "port disconnected" 时先 ping 确认 App 是否已收到消息，避免盲目重发；
- * 其余瞬态失败（超时/端口断开前的写失败/App 未运行）可安全重发：remove
- * 对已删除任务重发是幂等的，pause/resume 重发到达同一目标状态同样无害。
+ * 任务操作：暂停 / 继续 / 删除，断连等瞬态错误可安全重试一次。
+ * 删除后再次删除没有副作用，pause/resume 重发同样到达目标状态。
  */
 export async function nmhTaskOp(
   op: "pause" | "resume" | "remove",

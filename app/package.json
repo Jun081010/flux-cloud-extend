@@ -1,7 +1,7 @@
 {
   "name": "flux-down-extension",
   "description": "FluxDown browser extension - intercept downloads and send to FluxDown app",
-  "version": "0.1.73",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.5",
@@ -20,7 +20,7 @@
     "zip:firefox": "wxt zip --browser firefox",
     "postinstall": "wxt prepare",
     "test": "bun test --isolate --path-ignore-patterns='**/cloud-bridge.test.ts' --path-ignore-patterns='**/cloud-downloads.test.ts' --path-ignore-patterns='**/download-urls-audio.test.ts' --path-ignore-patterns='**/pikpak-service.test.ts'",
-    "test:node": "node --test background/cloud-bridge.test.ts background/cloud-downloads.test.ts background/download-urls-audio.test.ts background/pikpak-service.test.ts",
+    "test:node": "node --test background/cloud-bridge.test.ts background/cloud-downloads.test.ts background/download-urls-audio.test.ts background/pikpak-service.test.ts tests/pikpak-transfer.integration.mjs",
     "test:all": "bun run test && bun run test:node",
     "test:cloud": "node ../scripts/test-linkswift-patch.mjs",
     "test:baidu": "node ../scripts/test-baidu-page.mjs",
@@ -33,6 +33,8 @@
   },
   "dependencies": {
     "@preact/signals": "^2.11.3",
-    "preact": "^11.0.1"
+    "async-mutex": "0.5.0",
+    "preact": "^11.0.1",
+    "zod": "4.3.6"
   }
 }

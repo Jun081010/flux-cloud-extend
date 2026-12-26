@@ -92,6 +92,7 @@ export interface PikPakFolderPage {
 }
 
 export interface PikPakMediaLink {
+  expire?: string | number;
   url?: string;
 }
 

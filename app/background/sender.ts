@@ -4,12 +4,9 @@
 import { browser } from "wxt/browser";
 import type { Browser } from "wxt/browser";
 import { profileFor } from "@/utils/site-profiles";
-import {
-  sendDownloadRequest,
-  warmupNativeHost,
-  isUnreachableFailure,
-  isDeliveryUncertainFailure,
-} from "@/utils/download-dispatch";
+import { sendDownloadRequest, warmupNativeHost } from "@/utils/download-dispatch";
+import { readDeliveryReceipt } from "@/utils/delivery-receipt";
+import type { DeliveryFailure } from "@/utils/delivery-receipt";
 import type { ApiResponse, DownloadRequest } from "@/utils/native-messaging";
 import { extractCleanFilename } from "@/utils/filename";
 import { t } from "@/utils/i18n";
@@ -120,14 +117,19 @@ export async function openProtocolUrl(
 const failedPostRecords = new Map<string, { body?: CapturedBody }>();
 
 // 多个拦截项可能共享一次发送。失败回执在同 URL 下次发送时失效，只允许消费一次。
-type FailureKind = "uncertain" | "rejected" | "unreachable";
-const failedSends = new Map<string, { kind: FailureKind; message?: string; notified: boolean }>();
+interface FailedSend {
+  kind: DeliveryFailure;
+  channel?: SendChannel;
+  message?: string;
+  notified: boolean;
+}
+const failedSends = new Map<string, FailedSend>();
 const REJECT_NOTIFY_INTERVAL_MS = 30_000;
 let _lastRejectNotifyAt = 0;
 
-function rememberFailure(url: string, kind: FailureKind, notified: boolean, message?: string): void {
+function rememberFailure(url: string, failure: FailedSend): void {
   if (failedSends.size >= 64) failedSends.delete(failedSends.keys().next().value!);
-  failedSends.set(url, { kind, message, notified });
+  failedSends.set(url, failure);
 }
 
 // ===== 自动拦截的短窗去重（#1048） =====
@@ -145,40 +147,13 @@ export function sendToFluxDown(input: SendInput): Promise<SendOutcome> {
   const key = interceptDedupeKey(input.url, lookupRequestRecord(requestRecordCache, input.url));
   const { promise, reused } = interceptDeduper.run(key, async () => {
     const outcome = await deliverToFluxDown(input);
-    // 去重器只缓存 success，未确认时也要阻止第二个下载项重投，但仍向调用方返回原失败。
-    return { success: outcome.success || outcome.deliveryUncertain === true, outcome };
+    // 远端是最终通道。与已交接、未确认一样复用短窗回执，仍向调用方报告真实结果。
+    return { success: outcome.success || outcome.deliveryUncertain === true || outcome.channel === "remote", outcome };
   });
   if (reused) {
     console.info("[FluxDown] duplicate intercept send suppressed", { downloadId: input.downloadId });
   }
   return promise.then(({ outcome }) => outcome);
-}
-
-/** 本机直接建任务与确认框事务互斥，只有明确拒绝或写入前失败才允许重放。 */
-function readReceipt(response: ApiResponse): { taskId?: string; failure?: FailureKind } {
-  if (isDeliveryUncertainFailure(response)) return { failure: "uncertain" };
-  const { data, taskId: direct, message } = response;
-  const record = data && typeof data === "object" ? data : undefined;
-  const transactions = record && "transactionIds" in record ? record.transactionIds : undefined;
-  const pending = Array.isArray(transactions) && transactions.length > 0;
-  const nested = record && "taskId" in record ? record.taskId : undefined;
-  if (response.success === true) {
-    if (response.channel !== "local" || pending) return {};
-    if (direct !== undefined && nested !== undefined && direct !== nested) return {};
-    const id = direct ?? nested;
-    return { taskId: typeof id === "string" ? safeDetail(id.trim()) : undefined };
-  }
-  if (response.success !== false || !response.channel || pending || direct || nested || !message?.trim()) {
-    return { failure: "uncertain" };
-  }
-  if (response.channel === "local" && (message === "native_messaging_unavailable" || message === "postMessage failed")) {
-    return { failure: "unreachable" };
-  }
-  // 超时、断连、代理错误和非协议响应都不能靠事后探活判定未送达。
-  if (isUnreachableFailure(response) || /^(remote_bad_response|HTTP (?:408|5\d\d)|unknown$)/i.test(message)) {
-    return { failure: "uncertain" };
-  }
-  return { failure: "rejected" };
 }
 
 async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
@@ -194,7 +169,7 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
     // 否则音频轨会被静默丢弃，最终得到无声视频。
     if (protocolSettings.enableFluxdownProtocol && !audioUrl && !channel && !(await isAndroidPlatform())) {
       const ok = await openProtocolUrl(url, filename);
-      if (!ok) rememberFailure(url, "unreachable", false);
+      if (!ok) rememberFailure(url, { kind: "prewrite", channel: "local", notified: false });
       await incrementStat(ok ? "sent" : "failed");
       if (ok && (await shouldNotifyChannel("local"))) {
         const shownName = displayName(url, filename);
@@ -272,22 +247,23 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
     proxyUrl: (await resolveProxyUrl()) || undefined,
   };
 
-  let response: ApiResponse;
+  let reply: ApiResponse;
   try {
-    response = await sendDownloadRequest(request, channel);
+    reply = await sendDownloadRequest(request, channel);
   } catch {
     // 请求可能已经写出。不能让上层把异常当作尚未投递而重放。
-    response = { success: false, channel, data: { deliveryUncertain: true } };
+    reply = { success: false, channel, data: { deliveryUncertain: true } };
   }
-  const { taskId, failure } = readReceipt(response);
+  const receipt = readDeliveryReceipt(reply, reply?.channel);
+  const { response } = receipt;
   const notifyOk = await shouldNotifyChannel(response.channel).catch(() => false);
 
-  if (!failure) {
+  if (receipt.kind === "pending" || receipt.kind === "handed-off") {
     // success 表示已交接。改名、列表延迟、待确认或远程投递都可能查不到本机任务，
     // 不以本机列表的缺失触发重放，也不把未标通道的回执当成本机在线。
     const outcome: SendOutcome = { success: true, channel: response.channel, data: response.data };
     if (response.channel === "local") {
-      if (taskId) outcome.taskId = taskId;
+      if (response.taskId) outcome.taskId = response.taskId;
       markAppUp();
       maybeArmTaskPollForChannel(response.channel);
     }
@@ -310,7 +286,8 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
   await incrementStat("failed");
   const message = safeDetail(response.message) ??
     (response.message?.startsWith("remote_unreachable") ? "remote_unreachable" : undefined);
-  rememberFailure(url, failure, notifyOk, message);
+  const failure = receipt.kind === "partial" ? "uncertain" : receipt.kind;
+  rememberFailure(url, { kind: failure, channel: response.channel, notified: notifyOk, message });
   logWarn("[FluxDown] sendToFluxDown failed", response.channel, message);
   if (notifyOk) {
     notify(t("notify.sendFailed"), describeSendError(message));
@@ -318,7 +295,7 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
   if (failure === "uncertain") {
     return { success: false, deliveryUncertain: true, message, channel: response.channel };
   }
-  if (reqRecord.method) {
+  if (response.channel === "local" && reqRecord.method) {
     if (failedPostRecords.size >= 32) failedPostRecords.clear();
     failedPostRecords.set(url, { body: reqRecord.body });
   }
@@ -457,8 +434,8 @@ export async function fallbackToBrowserDownload(
  * sendToFluxDown 失败后的智能回退。
  *
  * - 送达不确定：只通知，不能用探活结果推断先前的请求是否已被处理。
- * - 业务拒绝（App/远端明确回了失败：队列满、鉴权失败、建任务失败…）：请求没有
- *   被处理，直接回退浏览器下载，不探活、不动熔断器（App 明明在线）。
+ * - 远端失败只通知。即使调用方未显式指定通道，也不能把远端的响应拿来重放本机请求。
+ * - 本机明确拒绝按设置回退，不探活、不动熔断器。
  * - 连接建立或写入前失败：先探活，仍不可达才回退并启动熔断。
  */
 export async function fallbackAfterSendFailure(
@@ -476,8 +453,8 @@ export async function fallbackAfterSendFailure(
     logWarn("[FluxDown] Delivery is uncertain — skipping fallback");
     return;
   }
-  // 显式通道（用户手动选「本机 / 远程」）：失败只通知，不探活、不熔断、不回退浏览器下载。
-  if (channel) {
+  // 使用实际通道，覆盖默认远端和本机未写入后已改投远端的情况。
+  if (channel || failure.channel === "remote") {
     if (!failure.notified) notify(t("notify.sendFailed"), describeSendError(failure.message));
     return;
   }

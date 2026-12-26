@@ -2,19 +2,19 @@
 
 将 Edge 或 Chrome 的下载任务交给 FluxDown 桌面端。你可以点击网页上的悬浮球查看资源，也可以按住 Shift 拖到指定文件，直接发起下载。
 
-## v0.1.73 · PikPak 拖拽提速与任务回执
+## v0.2.0 · 嗅探与下载架构重构
 
-**[下载 Windows 安装包 · 0.1.73 · 59.9 MiB](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.73.zip)**  ·  [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.73.zip.sha256)  ·  [发布说明](https://github.com/Jun081010/flux-cloud-extend/releases/latest)
+**[下载 Windows 安装包 · 0.2.0](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.2.0/FluxDown-Cloud-Extension-0.2.0.zip)**  ·  [SHA256 校验文件](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.2.0/FluxDown-Cloud-Extension-0.2.0.zip.sha256)  ·  [发布说明](https://github.com/Jun081010/flux-cloud-extend/releases/latest)
 
 适用于 Windows 10 / 11，支持 Edge 和 Chrome。请先安装并启动 [FluxDown 桌面端](https://github.com/zerx-lab/FluxDown)。扩展安装包包含下载桥和 FFmpeg，桌面端需单独安装。
 
-> **看到 `v0.1.51` 是正常的。** 发布页沿用这个标签，当前安装包是 `FluxDown-Cloud-Extension-0.1.73.zip`。页面底部的 `Source code` 对应旧标签。开发者可查看 [0.1.73 对应源码](https://github.com/Jun081010/flux-cloud-extend/tree/f4f8c145c784b4bc78133d48589033b6fc761923)。
+> 本次重构有[独立发布页](https://github.com/Jun081010/flux-cloud-extend/releases/tag/v0.2.0)和[对应源码](https://github.com/Jun081010/flux-cloud-extend/tree/v0.2.0)。需要回退时，可安装[上一版 0.1.73](https://github.com/Jun081010/flux-cloud-extend/releases/download/v0.1.51/FluxDown-Cloud-Extension-0.1.73.zip)。
 
 ## 安装与更新
 
 1. 下载上方 ZIP，全部解压，双击根目录的 **`一键安装.cmd`**。更新已有安装也用这一步。
 2. 首次安装后若看不到扩展，完全退出浏览器，再用桌面上的 `FluxDown Cloud (Edge)` 或 `FluxDown Cloud (Chrome)` 快捷方式启动。更新时，在 `edge://extensions/` 或 `chrome://extensions/` 中重新加载扩展，然后刷新已打开的分享页。
-3. 确认扩展管理页显示 **0.1.73**，再点击工具栏中的 FluxDown 图标，检查是否显示「已连接」。
+3. 确认扩展管理页显示 **0.2.0**，再点击工具栏中的 FluxDown 图标，检查是否显示「已连接」。
 
 [安装、校验与卸载](scripts/setup_for_friend.md) · [连接诊断](#诊断与日志) · [兼容网盘](#兼容网盘) · [项目进度与已知限制](STATUS.md)
 
@@ -22,7 +22,9 @@
 
 在 `mypikpak.com/s/…` 或 `mypikpak.net/s/…` 打开分享后，点击悬浮球即可查看网盘目录，无须先播放视频。这里的浮动面板只显示分享条目，封面和网页静态资源不会混入列表。进入子目录后可勾选文件和文件夹，再选择是否递归下载。
 
-先确认面板标题显示 **FluxDown 0.1.73**。若版本不符，请重新加载扩展并刷新分享页，检查有无同时启用的旧副本。
+先确认面板标题显示 **FluxDown 0.2.0**。若版本不符，请重新加载扩展并刷新分享页，检查有无同时启用的旧副本。
+
+**同时处理多个分享。** 多个标签页合用 4 个原件校验名额，浏览目录单独进行。同一分享页已有任务时，重复点击不会再次提交。收到重复首页或登录状态在分页中改变时，面板保留已读条目，整目录操作等待重新读取。
 
 **大目录分批显示。** 首批到达后即可搜索、按类型筛选、按名称自然排序或按大小排序。面板每屏最多显示 50 项，Shift 可在本页连续勾选。筛选会移除已隐藏的勾选项，提交前请核对数量和已知大小。
 
@@ -30,13 +32,17 @@
 
 点击下载后，面板会显示读取页数、原件校验进度和提交进度。收起面板后任务继续，点击悬浮球旁的进度提示可以重新打开。「停止」会阻止后续提交，已发出的任务、转存和移动请求无法撤回。
 
+**临时链接即将过期时**，扩展会尝试续取一次，并重新检查文件身份和响应范围。若仍不能确认原件，请重新读取目录后再试。
+
 **如何处理部分失败**　「已提交」表示请求已交给下载端，仍可能需要在桌面端确认。遇到「待核对」或回执中断，请先查看「下载任务」，避免重复下载。收到明确的失败回执、文件位于同一目录且没有未知项时，可点「仅重试失败的 N 项」。
 
 点击「检测连接」检查 FluxDown，未连接时可打开「诊断」。点击「下载任务」会在独立的扩展页显示桌面任务。
 
 按住 Shift 从悬浮球拖到目标视频封面，看到高亮和文件提示后松手。若有提示条挡住卡片，请先滚动页面。网格、列表和瀑布流均按目标行的文件 ID 核对原件。缺少封面或遇到同名视频时，扩展仍可按 ID 定位。若无法唯一匹配，请在面板中勾选原文件。
 
-如果卡片缺少 ID，扩展会用完整文件名、目录及可用的封面信息核对。标题与可见文件名冲突、无法唯一定位或命中无关推荐图时，扩展会停止。此时请在面板中勾选目标。
+直接拖放文件夹时，卡片的 ID 和名称都须与目录匹配。缺少任一项时请在面板中勾选文件夹，避免意外提交整个目录。
+
+如果文件卡片缺少 ID，扩展会用完整文件名、目录及可用的封面信息核对。标题与可见文件名冲突、无法唯一定位或命中无关推荐图时，扩展会停止。此时请在面板中勾选目标。
 
 提交前重新读取所选文件，核对 ID、名称、类型、大小及所在目录。扩展会探测原件首、中、尾三个位置的字节范围，拒绝指向图片或预览的可疑视频地址和响应。匿名访问受限时按页面提示登录，确需转存时再按提示决定是否允许。提交成功只表示任务已交给下载器，最终大小及音轨请以下载完成的文件为准。
 
@@ -253,12 +259,12 @@ bun run build:edge
 bun run build
 ```
 
-0.1.73 发布提交的 [Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51773053548) 和 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/runs/51773053521) 均已通过。
+[Windows CI](https://github.com/Jun081010/flux-cloud-extend/actions/workflows/ci.yml) 和 [CodeQL](https://github.com/Jun081010/flux-cloud-extend/actions/workflows/codeql.yml) 可按提交核对。分层规则、测试入口和取舍见 [0.2.0 架构说明](ARCHITECTURE.md)。
 
 `bun run test:all` 依次运行下面两批测试。
 
 - `bun run test` 使用 Bun 的 `--isolate` 隔离测试文件。
-- `bun run test:node` 使用 Node.js 运行 `cloud-bridge`、`cloud-downloads`、`download-urls-audio` 和 `pikpak-service` 四组测试。
+- `bun run test:node` 使用 Node.js 运行 `cloud-bridge`、`cloud-downloads`、`download-urls-audio`、`pikpak-service` 和 `pikpak-transfer.integration` 五组测试。
 
 其他专项检查如下。
 

@@ -254,7 +254,7 @@ export async function downloadCloudItems(
   tabId: number,
   pageUrl: string,
   channel?: SendChannel,
-  control?: { signal: AbortSignal; beforeSend?: () => Promise<void>; progress(update: { stage: "send"; done: number; total: number }): void },
+  control?: { signal: AbortSignal; current?: (index: number, url: string) => boolean; beforeSend?: (index: number) => Promise<void | string>; progress(update: { stage: "send"; done: number; total: number }): void },
 ): Promise<CloudDownloadTaskResult> {
   if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > MAX_CLOUD_DOWNLOAD_ITEMS) {
     return { success: false, sent: 0, failed: 0, message: "invalid items" };
@@ -262,7 +262,7 @@ export async function downloadCloudItems(
   const items: Array<{ item: CloudDownloadItem; headers: Record<string, string>; cookies: string }> = [];
   for (const rawItem of rawItems) {
     const normalized = normalizedCloudItem(rawItem, pageUrl);
-    if (!normalized.ok) return { success: false, sent: 0, failed: 0, message: normalized.error };
+    if (!normalized.ok) return { success: false, sent: 0, failed: 0, ...(control ? { stopped: true } : {}), message: normalized.error };
     items.push({ item: normalized.item, headers: normalized.headers, cookies: normalized.cookies });
   }
   let sent = 0;
@@ -277,12 +277,23 @@ export async function downloadCloudItems(
   });
   for (const { item, headers, cookies } of items) {
     if (control?.beforeSend && !control.signal.aborted) {
-      try { await control.beforeSend(); } catch {
+      try {
+        const fresh = await control.beforeSend(sent + failed);
+        if (fresh && fresh !== item.url) {
+          const normalized = normalizedCloudItem({ ...item, url: fresh }, pageUrl);
+          if (!normalized.ok || cookies || Object.keys(headers).length) throw new Error("Unsafe replacement");
+          item.url = normalized.item.url;
+        }
+      } catch {
         return { success: false, sent, failed, stopped: true, pendingConfirmation, rejected,
-          message: control.signal.aborted ? "已停止后续发送。" : "无法核对当前页面或账号，已停止后续发送。" };
+          message: control.signal.aborted ? "已停止后续发送。" : "无法核对原件、页面或账号，已停止后续发送。" };
       }
     }
     if (control?.signal.aborted) return { success: false, sent, failed, stopped: true, pendingConfirmation, rejected };
+    if (control?.current && !control.current(sent + failed, item.url)) {
+      return { success: false, sent, failed, stopped: true, pendingConfirmation, rejected,
+        message: "直链在提交前已失效，已停止后续发送。" };
+    }
     let result;
     try {
       result = await sendToFluxDown({

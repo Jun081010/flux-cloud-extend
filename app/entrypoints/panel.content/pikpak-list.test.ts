@@ -24,7 +24,7 @@ function fixture(idle = 3000) {
     first: true, folderId: "A", parentId: "", path: ["A"], items: [],
   } });
   const end = () => onMessage.fire({ type: "end", result: { ok: true } });
-  return { stop, publish, end, onDisconnect, results, pages, closed: () => closed };
+  return { stop, publish, end, onMessage, onDisconnect, results, pages, closed: () => closed };
 }
 
 test("目录无响应时释放端口，忽略超时后到达的数据", async () => {
@@ -53,4 +53,38 @@ test("有页后断连不伪报完整，空目录也必须收到一页", () => {
   const missing = fixture();
   missing.end();
   expect(missing.results[0].ok).toBe(false);
+});
+
+test("不能用非首页开流、拼入别的目录或用别的目录的结束消息确认完整", () => {
+  const late = fixture();
+  late.onMessage.fire({ type: "page", page: { first: false, folderId: "A", parentId: "", path: [], items: [] } });
+  late.end();
+  expect(late.pages).toEqual([]);
+  expect(late.results[0].ok).toBe(false);
+  const mixed = fixture();
+  mixed.publish();
+  mixed.onMessage.fire({ type: "page", page: { first: false, folderId: "B", parentId: "", path: [], items: [] } });
+  mixed.end();
+  expect(mixed.pages).toEqual(["A"]);
+  expect(mixed.results[0].ok).toBe(false);
+  const wrong = fixture();
+  wrong.publish();
+  wrong.onMessage.fire({ type: "end", result: { ok: true, folderId: "B" } });
+  expect(wrong.results[0].ok).toBe(false);
+});
+
+test("匿名已发布数据后不能在同一流重发首包，未发过页则允许正常首包和续页", () => {
+  const duplicate = fixture();
+  duplicate.publish();
+  duplicate.publish();
+  duplicate.end();
+  expect(duplicate.pages).toEqual(["A"]);
+  expect(duplicate.results).toEqual([{ ok: false, error: "PikPak 目录分页不一致，请刷新目录。" }]);
+  expect(duplicate.closed()).toBe(1);
+  const next = fixture();
+  next.publish();
+  next.onMessage.fire({ type: "page", page: { first: false, folderId: "A", parentId: "", path: [], items: [] } });
+  next.end();
+  expect(next.pages).toEqual(["A", "A"]);
+  expect(next.results).toEqual([{ ok: true }]);
 });

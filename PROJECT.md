@@ -4,7 +4,7 @@
 
 ## 发布与版本标识
 
-当前发布标题为 **v0.1.73 · PikPak 拖拽提速与任务回执**。安装包版本以 `app/package.json` 和两套构建产物的 `manifest.json` 为准。已有发布页沿用标签 `v0.1.51`，GitHub 自动生成的源码压缩包对应标签所在的提交。
+当前版本为 **v0.2.0 · 嗅探与下载架构重构**。[独立发布页](https://github.com/Jun081010/flux-cloud-extend/releases/tag/v0.2.0)与源码标签均为 `v0.2.0`。包版本、LinkSwift 标识、两套浏览器 manifest 需一致。模块边界、开源借鉴和自动检查见 [架构说明](ARCHITECTURE.md)。
 
 小版本更新时，在现有发布页追加 ZIP 和同名的 `.zip.sha256` 文件，保留历史附件和说明。同步更新发布标题、README 下载入口、安装指南和 STATUS 记录，并链接到实际构建提交。核对公开下载文件、GitHub 附件摘要、CI 和 CodeQL 后记录结果。大版本再创建新发布页。
 
